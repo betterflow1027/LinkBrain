@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapVert
@@ -121,6 +122,8 @@ import com.linkdeck.app.data.DomainState
 import com.linkdeck.app.data.ExportFormat
 import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkFilter
+import com.linkdeck.app.data.LinkFlag
+import com.linkdeck.app.data.LinkSort
 import com.linkdeck.app.data.UpdateManager
 import kotlinx.coroutines.launch
 import java.io.File
@@ -467,14 +470,27 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                             domainSheetOpen = true
                                         },
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(if (state.descending) "정렬: 최신순" else "정렬: 오래된순") },
-                                        leadingIcon = { Icon(Icons.Rounded.SwapVert, contentDescription = null) },
-                                        onClick = {
-                                            menuOpen = false
-                                            viewModel.toggleSort()
-                                        },
-                                    )
+                                    LinkSort.entries.forEach { sort ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "정렬: ${sort.label}",
+                                                    fontWeight = if (state.sort == sort) FontWeight.SemiBold else null,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (state.sort == sort) Icons.Rounded.CheckCircle
+                                                    else Icons.Rounded.SwapVert,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                viewModel.setSort(sort)
+                                            },
+                                        )
+                                    }
                                     HorizontalDivider()
                                     DropdownMenuItem(
                                         text = { Text("모두 읽음으로 표시") },
@@ -490,6 +506,14 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                         onClick = {
                                             menuOpen = false
                                             viewModel.startAutoFetch(40)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("미수집 제목·썸네일 다시 채우기") },
+                                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                        onClick = {
+                                            menuOpen = false
+                                            viewModel.retryUncollected()
                                         },
                                     )
                                     HorizontalDivider()
@@ -622,7 +646,8 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                             aiBusy = selected != null && selected.id in state.aiBusyIds,
                             ytBusy = selected != null && selected.id in state.ytBusyIds,
                             onOpenBrowser = { selected?.let(::openLink) },
-                            onToggleFavorite = { selected?.let(viewModel::toggleFavorite) },
+                            onRating = { rating -> selected?.let { viewModel.setRating(it, rating) } },
+                            onFlag = { flag -> selected?.let { viewModel.setFlag(it, flag) } },
                             onToggleRead = { selected?.let(viewModel::toggleRead) },
                             onFetch = { selected?.let(viewModel::fetchOne) },
                             onAiClassify = { selected?.let(viewModel::classifyOne) },
@@ -681,6 +706,15 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
             excludeDomains = state.excludeDomains,
             includeCategories = state.includeCategories,
             excludeCategories = state.excludeCategories,
+            minRating = state.minRating,
+            minRatingExcluded = state.minRatingExcluded,
+            onCycleRating = viewModel::cycleRatingFilter,
+            onClearRating = viewModel::clearRatingFilter,
+            flagState = state::flagState,
+            onCycleFlag = viewModel::cycleFlagFilter,
+            onSetFlag = viewModel::setFlagFilter,
+            includeFlags = state.includeFlags,
+            excludeFlags = state.excludeFlags,
             filter = state.filter,
             sourceCounts = state.sourceCounts,
             categoryCounts = state.categoryCounts,
@@ -786,7 +820,8 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
             fetching = sheet.link.id in state.fetchingIds,
             onDismiss = viewModel::dismissShareSheet,
             onOpen = { openLink(sheet.link) },
-            onToggleFavorite = { viewModel.toggleFavorite(sheet.link) },
+            onRating = { rating -> viewModel.setRating(sheet.link, rating) },
+            onFlag = { flag -> viewModel.setFlag(sheet.link, flag) },
             onCopy = { copy(sheet.link.openUrl) },
         )
     }
@@ -932,7 +967,7 @@ private fun SlimSearchField(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (value.text.isEmpty()) {
                             Text(
-                                text = "검색 · site: cat: is: \"\" OR -",
+                                text = "검색 · site: cat: star: flag: \"\" OR -",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.outline,
                                 maxLines = 1,
@@ -982,7 +1017,12 @@ private fun SearchAssistRows(
             item { QuickChip("-cat:", picker == ValuePicker.NotCategory) { onPick(ValuePicker.NotCategory) } }
             item { QuickChip("is:unread") { onToken("is:unread ", 0) } }
             item { QuickChip("is:read") { onToken("is:read ", 0) } }
-            item { QuickChip("is:star") { onToken("is:star ", 0) } }
+            item { QuickChip("star:3+") { onToken("star:3+ ", 0) } }
+            item { QuickChip("star:5") { onToken("star:5 ", 0) } }
+            item { QuickChip("flag:red") { onToken("flag:red ", 0) } }
+            item { QuickChip("flag:blue") { onToken("flag:blue ", 0) } }
+            item { QuickChip("flag:white") { onToken("flag:white ", 0) } }
+            item { QuickChip("flag:none") { onToken("flag:none ", 0) } }
             item { QuickChip("OR") { onToken("OR ", 0) } }
             item { QuickChip("-") { onToken("-", 0) } }
             item { QuickChip("\"\"") { onToken("\"\"", 1) } }
@@ -1009,7 +1049,7 @@ private fun SearchAssistRows(
 // ---------------------------------------------------------------- 필터 탭
 
 /**
- * 밑줄 탭: 전체 · 안 읽음 · 즐겨찾기 · AI 요약.
+ * 밑줄 탭: 전체 · 안 읽음 · 별점 · 깃발 · AI 요약.
  * 선택된 탭 아래에만 2.5dp 파란 선이 생기고, 오른쪽 끝에 `필터 N` 알약이 붙는다.
  */
 @Composable
@@ -1032,7 +1072,8 @@ private fun FilterTabsRow(
             ) {
                 UnderlineTab("전체", filter is LinkFilter.All) { onSelectFilter(LinkFilter.All) }
                 UnderlineTab("안 읽음", filter is LinkFilter.Unread) { onSelectFilter(LinkFilter.Unread) }
-                UnderlineTab("즐겨찾기", filter is LinkFilter.Favorites) { onSelectFilter(LinkFilter.Favorites) }
+                UnderlineTab("별점", filter is LinkFilter.Stars) { onSelectFilter(LinkFilter.Stars) }
+                UnderlineTab("깃발", filter is LinkFilter.Flagged) { onSelectFilter(LinkFilter.Flagged) }
                 UnderlineTab("AI 요약", filter is LinkFilter.AiSummary) { onSelectFilter(LinkFilter.AiSummary) }
             }
             Spacer(Modifier.width(6.dp))
@@ -1157,7 +1198,8 @@ private fun LinkListPane(
                     aiBusy = link.id in state.aiBusyIds,
                     ytBusy = link.id in state.ytBusyIds,
                     onClick = { onClick(link) },
-                    onToggleFavorite = { viewModel.toggleFavorite(link) },
+                    onRating = { viewModel.setRating(link, it) },
+                    onFlag = { viewModel.setFlag(link, it) },
                     onToggleRead = { viewModel.toggleRead(link) },
                     onFetch = { viewModel.fetchOne(link) },
                     onAiClassify = { viewModel.classifyOne(link) },
@@ -1184,7 +1226,8 @@ private fun LinkListPane(
                 aiBusy = link.id in state.aiBusyIds,
                 ytBusy = link.id in state.ytBusyIds,
                 onClick = { onClick(link) },
-                onToggleFavorite = { viewModel.toggleFavorite(link) },
+                onRating = { viewModel.setRating(link, it) },
+                onFlag = { viewModel.setFlag(link, it) },
                 onToggleRead = { viewModel.toggleRead(link) },
                 onFetch = { viewModel.fetchOne(link) },
                 onAiClassify = { viewModel.classifyOne(link) },
@@ -1493,7 +1536,8 @@ private fun ShareResultSheet(
     fetching: Boolean,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
-    onToggleFavorite: () -> Unit,
+    onRating: (Int) -> Unit,
+    onFlag: (LinkFlag) -> Unit,
     onCopy: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1539,19 +1583,20 @@ private fun ShareResultSheet(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             HorizontalDivider()
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
+            LinkMarkControls(
+                rating = link.rating,
+                flag = link.flag,
+                onRating = onRating,
+                onFlag = onFlag,
+            )
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FilledTonalButton(onClick = onToggleFavorite) {
-                    Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (link.isFavorite) "즐겨찾기 해제" else "즐겨찾기")
-                }
-                Spacer(Modifier.width(8.dp))
                 TextButton(onClick = onCopy) { Text("복사") }
                 Spacer(Modifier.weight(1f))
                 Button(onClick = { onOpen(); onDismiss() }) {

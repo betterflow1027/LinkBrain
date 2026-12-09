@@ -62,6 +62,8 @@ import com.linkdeck.app.data.Classifier
 import com.linkdeck.app.data.ClassifyRule
 import com.linkdeck.app.data.DomainState
 import com.linkdeck.app.data.LinkFilter
+import com.linkdeck.app.data.LinkFlag
+import com.linkdeck.app.data.LinkMarks
 import com.linkdeck.app.data.SearchQuery
 
 internal val IncludeColor = Color(0xFF0E9F6E)
@@ -169,10 +171,13 @@ internal fun TagFilterChip(
 }
 
 /** 적용 중인 필터 하나. */
+internal enum class ActiveFilterKind { Domain, Category, Rating, Flag }
+
 internal data class ActiveFilter(
     val label: String,
-    val category: Boolean,
+    val kind: ActiveFilterKind,
     val include: Boolean,
+    val flag: LinkFlag = LinkFlag.NONE,
 )
 
 /**
@@ -195,6 +200,15 @@ internal fun DomainFilterSheet(
     excludeDomains: Set<String>,
     includeCategories: Set<String>,
     excludeCategories: Set<String>,
+    minRating: Int?,
+    minRatingExcluded: Boolean,
+    onCycleRating: (Int) -> Unit,
+    onClearRating: () -> Unit,
+    flagState: (LinkFlag) -> DomainState,
+    onCycleFlag: (LinkFlag) -> Unit,
+    onSetFlag: (LinkFlag, DomainState) -> Unit,
+    includeFlags: Set<LinkFlag>,
+    excludeFlags: Set<LinkFlag>,
     filter: LinkFilter,
     sourceCounts: Map<String, Int>,
     categoryCounts: Map<String, Int>,
@@ -212,13 +226,33 @@ internal fun DomainFilterSheet(
     val categories = remember(categoryCounts) {
         Classifier.CATEGORIES.filter { (categoryCounts[it] ?: 0) > 0 }
     }
-    val active = remember(includeDomains, excludeDomains, includeCategories, excludeCategories) {
+    val active = remember(
+        includeDomains, excludeDomains, includeCategories, excludeCategories,
+        minRating, minRatingExcluded, includeFlags, excludeFlags,
+    ) {
         buildList {
-            includeDomains.sorted().forEach { add(ActiveFilter(it, category = false, include = true)) }
-            excludeDomains.sorted().forEach { add(ActiveFilter(it, category = false, include = false)) }
-            includeCategories.sorted().forEach { add(ActiveFilter(it, category = true, include = true)) }
-            excludeCategories.sorted().forEach { add(ActiveFilter(it, category = true, include = false)) }
+            includeDomains.sorted().forEach { add(ActiveFilter(it, ActiveFilterKind.Domain, include = true)) }
+            excludeDomains.sorted().forEach { add(ActiveFilter(it, ActiveFilterKind.Domain, include = false)) }
+            includeCategories.sorted().forEach { add(ActiveFilter(it, ActiveFilterKind.Category, include = true)) }
+            excludeCategories.sorted().forEach { add(ActiveFilter(it, ActiveFilterKind.Category, include = false)) }
+            if (minRating != null) {
+                add(
+                    ActiveFilter(
+                        label = "★ ${minRating}+",
+                        kind = ActiveFilterKind.Rating,
+                        include = !minRatingExcluded,
+                    ),
+                )
+            }
+            includeFlags.forEach { add(ActiveFilter("${it.emoji} ${it.label}", ActiveFilterKind.Flag, true, it)) }
+            excludeFlags.forEach { add(ActiveFilter("${it.emoji} ${it.label}", ActiveFilterKind.Flag, false, it)) }
         }
+    }
+
+    fun ratingStateOf(threshold: Int): DomainState = when {
+        minRating != threshold -> DomainState.None
+        minRatingExcluded -> DomainState.Exclude
+        else -> DomainState.Include
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -236,7 +270,7 @@ internal fun DomainFilterSheet(
                 TextButton(onClick = onClear, enabled = active.isNotEmpty()) { Text("초기화") }
             }
             Text(
-                "태그를 한 번 누르면 포함(+), 두 번 누르면 제외(−), 세 번이면 해제돼요.",
+                "태그를 한 번 누르면 포함(+), 두 번 누르면 제외(−), 세 번이면 해제돼요. 별점·깃발도 같아요.",
                 fontSize = 11.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -264,13 +298,11 @@ internal fun DomainFilterSheet(
                             val accent = if (item.include) IncludeColor else ExcludeColor
                             Surface(
                                 onClick = {
-                                    if (item.category) {
-                                        onSetCategory(
-                                            item.label,
-                                            DomainState.None,
-                                        )
-                                    } else {
-                                        onSetDomain(item.label, DomainState.None)
+                                    when (item.kind) {
+                                        ActiveFilterKind.Domain -> onSetDomain(item.label, DomainState.None)
+                                        ActiveFilterKind.Category -> onSetCategory(item.label, DomainState.None)
+                                        ActiveFilterKind.Rating -> onClearRating()
+                                        ActiveFilterKind.Flag -> onSetFlag(item.flag, DomainState.None)
                                     }
                                 },
                                 shape = PillShape,
@@ -314,6 +346,36 @@ internal fun DomainFilterSheet(
                             selected = (filter as? LinkFilter.BySource)?.source == source,
                         ) { onSelectFilter(LinkFilter.BySource(source)) }
                     }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            SectionLabel("별점")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(1, 3, 4, 5).forEach { threshold ->
+                    TagFilterChip(
+                        label = "★ ${threshold}+",
+                        count = 0,
+                        state = ratingStateOf(threshold),
+                    ) { onCycleRating(threshold) }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            SectionLabel("깃발")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                LinkFlag.choices.forEach { option ->
+                    TagFilterChip(
+                        label = if (option.isSet) "${option.emoji} ${option.label}" else "깃발 없음",
+                        count = 0,
+                        state = flagState(option),
+                    ) { onCycleFlag(option) }
                 }
             }
 
@@ -522,6 +584,9 @@ internal fun SearchBuilderSheet(
     var excludeCats by remember { mutableStateOf(seed.notCategories.toSet()) }
     var unread by remember { mutableStateOf(seed.unread) }
     var starred by remember { mutableStateOf(seed.starred) }
+    var starPlus by remember { mutableStateOf(seed.minRating) }
+    var starExact by remember { mutableStateOf(seed.exactRating) }
+    var flags by remember { mutableStateOf(seed.flags) }
     var words by remember { mutableStateOf(seed.terms.joinToString(" ")) }
     var excludedWords by remember { mutableStateOf(seed.negations.joinToString(" ")) }
     var orMode by remember { mutableStateOf(false) }
@@ -534,6 +599,9 @@ internal fun SearchBuilderSheet(
         excludeCats.forEach { parts.add("-cat:$it") }
         unread?.let { parts.add(if (it) "is:unread" else "is:read") }
         starred?.let { parts.add(if (it) "is:star" else "-is:star") }
+        starPlus?.let { parts.add("star:${it}+") }
+        starExact?.let { parts.add("star:$it") }
+        flags.forEach { parts.add("flag:${it.key}") }
         val wordList = words.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (wordList.isNotEmpty()) {
             parts.add(if (orMode && wordList.size > 1) wordList.joinToString(" OR ") else wordList.joinToString(" "))
@@ -626,7 +694,34 @@ internal fun SearchBuilderSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 QuickChip("안 읽음", unread == true) { unread = if (unread == true) null else true }
                 QuickChip("읽음", unread == false) { unread = if (unread == false) null else false }
-                QuickChip("즐겨찾기", starred == true) { starred = if (starred == true) null else true }
+                QuickChip("별점 있음", starred == true) { starred = if (starred == true) null else true }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text("별점", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1, 3, 4).forEach { threshold ->
+                    QuickChip("★ ${threshold}+", starPlus == threshold) {
+                        starPlus = if (starPlus == threshold) null else threshold
+                        starExact = null
+                    }
+                }
+                QuickChip("★ 5", starExact == LinkMarks.MAX_RATING) {
+                    starExact = if (starExact == LinkMarks.MAX_RATING) null else LinkMarks.MAX_RATING
+                    starPlus = null
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text("깃발", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinkFlag.choices.forEach { option ->
+                    val selected = flags == setOf(option)
+                    QuickChip(
+                        label = if (option.isSet) "${option.emoji} ${option.label}" else "깃발 없음",
+                        active = selected,
+                    ) { flags = if (selected) emptySet() else setOf(option) }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -662,6 +757,9 @@ internal fun SearchBuilderSheet(
                         excludeCats = emptySet()
                         unread = null
                         starred = null
+                        starPlus = null
+                        starExact = null
+                        flags = emptySet()
                         words = ""
                         excludedWords = ""
                         orMode = false
@@ -683,6 +781,9 @@ private data class BuilderSeed(
     val notCategories: List<String>,
     val unread: Boolean?,
     val starred: Boolean?,
+    val minRating: Int?,
+    val exactRating: Int?,
+    val flags: Set<LinkFlag>,
     val terms: List<String>,
     val negations: List<String>,
 ) {
@@ -695,8 +796,11 @@ private data class BuilderSeed(
             val notCategories = ArrayList<String>()
             val terms = ArrayList<String>()
             val negations = ArrayList<String>()
+            val flags = LinkedHashSet<LinkFlag>()
             var unread: Boolean? = null
             var starred: Boolean? = null
+            var minRating: Int? = null
+            var exactRating: Int? = null
             parsed.groups.forEach { group ->
                 sites.addAll(group.sites)
                 notSites.addAll(group.notSites)
@@ -706,6 +810,9 @@ private data class BuilderSeed(
                 negations.addAll(group.negations)
                 group.unread?.let { unread = it }
                 group.starred?.let { starred = it }
+                group.minRating?.let { minRating = minRating ?: it }
+                group.ratings.firstOrNull()?.let { exactRating = exactRating ?: it }
+                flags.addAll(group.flags)
             }
             return BuilderSeed(
                 sites = sites.distinct(),
@@ -714,6 +821,9 @@ private data class BuilderSeed(
                 notCategories = notCategories.distinct(),
                 unread = unread,
                 starred = starred,
+                minRating = minRating,
+                exactRating = exactRating,
+                flags = flags,
                 terms = terms.distinct(),
                 negations = negations.distinct(),
             )

@@ -19,7 +19,10 @@ import com.linkdeck.app.data.ImportResult
 import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkCounts
 import com.linkdeck.app.data.LinkFilter
+import com.linkdeck.app.data.LinkFlag
+import com.linkdeck.app.data.LinkMarks
 import com.linkdeck.app.data.LinkQuery
+import com.linkdeck.app.data.LinkSort
 import com.linkdeck.app.data.PlaylistSettings
 import com.linkdeck.app.data.PlaylistSource
 import com.linkdeck.app.data.PlaylistScheduler
@@ -116,11 +119,16 @@ data class UiState(
     val counts: LinkCounts = LinkCounts(),
     val filter: LinkFilter = LinkFilter.All,
     val query: String = "",
-    val descending: Boolean = true,
+    val sort: LinkSort = LinkSort.NEWEST,
     val includeDomains: Set<String> = emptySet(),
     val excludeDomains: Set<String> = emptySet(),
     val includeCategories: Set<String> = emptySet(),
     val excludeCategories: Set<String> = emptySet(),
+    /** `별점 N+` 필터. null 이면 별점 조건 없음. */
+    val minRating: Int? = null,
+    val minRatingExcluded: Boolean = false,
+    val includeFlags: Set<LinkFlag> = emptySet(),
+    val excludeFlags: Set<LinkFlag> = emptySet(),
     val domains: List<Pair<String, Int>> = emptyList(),
     val categoryCounts: Map<String, Int> = emptyMap(),
     val sourceCounts: Map<String, Int> = emptyMap(),
@@ -155,10 +163,24 @@ data class UiState(
         else -> DomainState.None
     }
 
-    /** '필터 N' 배지에 쓸 개수. 도메인·카테고리 포함/제외 + 출처·카테고리 단일 선택. */
+    fun flagState(flag: LinkFlag): DomainState = when {
+        flag in includeFlags -> DomainState.Include
+        flag in excludeFlags -> DomainState.Exclude
+        else -> DomainState.None
+    }
+
+    /** `별점 N+` 알약의 3단계 상태. */
+    fun ratingState(threshold: Int): DomainState = when {
+        minRating != threshold -> DomainState.None
+        minRatingExcluded -> DomainState.Exclude
+        else -> DomainState.Include
+    }
+
+    /** '필터 N' 배지에 쓸 개수. 도메인·카테고리·별점·깃발 조건 + 출처·카테고리 단일 선택. */
     val activeFilterCount: Int
         get() = includeDomains.size + excludeDomains.size + includeCategories.size +
-            excludeCategories.size +
+            excludeCategories.size + includeFlags.size + excludeFlags.size +
+            (if (minRating != null) 1 else 0) +
             (if (filter is LinkFilter.BySource || filter is LinkFilter.ByCategory) 1 else 0)
 }
 
@@ -177,7 +199,12 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
     private var imageJob: Job? = null
 
     init {
-        _state.update { it.copy(viewMode = ViewMode.fromKey(uiPrefs.getString(KEY_VIEW_MODE, null))) }
+        _state.update {
+            it.copy(
+                viewMode = ViewMode.fromKey(uiPrefs.getString(KEY_VIEW_MODE, null)),
+                sort = LinkSort.fromKey(uiPrefs.getString(KEY_SORT, null)),
+            )
+        }
         viewModelScope.launch {
             val ai = withContext(Dispatchers.IO) { readAiSettings() }
             _state.update { it.copy(aiSettings = ai) }
@@ -190,7 +217,9 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         // 보관함은 빈 상태로 시작한다. 첫 실행 시 채우는 시드 데이터는 없다.
         refresh()
         _state.update { it.copy(loading = false) }
-        startAutoFetch(limit = 30)
+        // 유튜브 썸네일은 주소만으로 정해지므로 네트워크 없이 먼저 채운다(1.7.0).
+        if (runCatching { repository.backfillOfflineThumbnails() }.getOrDefault(0) > 0) refresh()
+        startAutoFetch(limit = AUTO_FETCH_BATCH)
         fillThumbnails(limit = IMAGE_FILL_PER_LAUNCH)
         syncPlaylistsOnOpen()
         if (updates.isCheckDue()) checkForUpdate(silent = true)
@@ -202,11 +231,15 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
             LinkQuery(
                 filter = snapshot.filter,
                 search = snapshot.query,
-                descending = snapshot.descending,
+                sort = snapshot.sort,
                 includeDomains = snapshot.includeDomains,
                 excludeDomains = snapshot.excludeDomains,
                 includeCategories = snapshot.includeCategories,
                 excludeCategories = snapshot.excludeCategories,
+                minRating = snapshot.minRating,
+                minRatingExcluded = snapshot.minRatingExcluded,
+                includeFlags = snapshot.includeFlags,
+                excludeFlags = snapshot.excludeFlags,
             )
         )
         val counts = repository.counts()
@@ -275,8 +308,10 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleSort() {
-        _state.update { it.copy(descending = !it.descending) }
+    fun setSort(sort: LinkSort) {
+        if (_state.value.sort == sort) return
+        _state.update { it.copy(sort = sort) }
+        uiPrefs.edit().putString(KEY_SORT, sort.key).apply()
         viewModelScope.launch { refresh() }
     }
 
@@ -344,12 +379,14 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { refresh() }
     }
 
-    /** 도메인·카테고리 필터를 모두 푼다(시트의 초기화). */
+    /** 도메인·카테고리·별점·깃발 필터를 모두 푼다(시트의 초기화). */
     fun clearAllFilters() {
         val snapshot = _state.value
         if (
             snapshot.includeDomains.isEmpty() && snapshot.excludeDomains.isEmpty() &&
-            snapshot.includeCategories.isEmpty() && snapshot.excludeCategories.isEmpty()
+            snapshot.includeCategories.isEmpty() && snapshot.excludeCategories.isEmpty() &&
+            snapshot.includeFlags.isEmpty() && snapshot.excludeFlags.isEmpty() &&
+            snapshot.minRating == null
         ) {
             return
         }
@@ -359,7 +396,61 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                 excludeDomains = emptySet(),
                 includeCategories = emptySet(),
                 excludeCategories = emptySet(),
+                includeFlags = emptySet(),
+                excludeFlags = emptySet(),
+                minRating = null,
+                minRatingExcluded = false,
             )
+        }
+        viewModelScope.launch { refresh() }
+    }
+
+    // ------------------------------------------------------------ 별점 · 깃발
+
+    /** `★3+` 알약: 한 번 누르면 포함(3점 이상), 두 번 누르면 제외(3점 미만), 세 번이면 해제. */
+    fun cycleRatingFilter(threshold: Int) {
+        val snapshot = _state.value
+        val next = when {
+            snapshot.minRating != threshold -> threshold
+            !snapshot.minRatingExcluded -> threshold
+            else -> null
+        }
+        val excluded = when {
+            snapshot.minRating != threshold -> false
+            !snapshot.minRatingExcluded -> true
+            else -> false
+        }
+        _state.update { it.copy(minRating = next, minRatingExcluded = excluded) }
+        viewModelScope.launch { refresh() }
+    }
+
+    fun clearRatingFilter() {
+        if (_state.value.minRating == null) return
+        _state.update { it.copy(minRating = null, minRatingExcluded = false) }
+        viewModelScope.launch { refresh() }
+    }
+
+    /** 깃발 알약: 포함(+) → 제외(−) → 해제. */
+    fun cycleFlagFilter(flag: LinkFlag) {
+        when (_state.value.flagState(flag)) {
+            DomainState.None -> setFlagFilter(flag, DomainState.Include)
+            DomainState.Include -> setFlagFilter(flag, DomainState.Exclude)
+            DomainState.Exclude -> setFlagFilter(flag, DomainState.None)
+        }
+    }
+
+    fun setFlagFilter(flag: LinkFlag, target: DomainState) {
+        _state.update { current ->
+            val include = current.includeFlags.toMutableSet()
+            val exclude = current.excludeFlags.toMutableSet()
+            include.remove(flag)
+            exclude.remove(flag)
+            when (target) {
+                DomainState.Include -> include.add(flag)
+                DomainState.Exclude -> exclude.add(flag)
+                DomainState.None -> Unit
+            }
+            current.copy(includeFlags = include, excludeFlags = exclude)
         }
         viewModelScope.launch { refresh() }
     }
@@ -959,20 +1050,36 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------ 링크 조작
 
-    fun toggleFavorite(link: Link) {
-        val target = !link.isFavorite
+    fun setRating(link: Link, rating: Int) {
+        applyRating(link, LinkMarks.nextRating(link.rating, rating))
+    }
+
+    /** 별점을 그대로 저장한다(같은 별을 다시 누르는 되돌리기는 화면에서 판단). */
+    fun applyRating(link: Link, rating: Int) {
+        val target = LinkMarks.normalizeRating(rating)
         viewModelScope.launch {
-            repository.setFavorite(link.id, target)
+            repository.setRating(link.id, target)
             _state.update { current ->
                 current.copy(
                     shareSheet = current.shareSheet?.let { sheet ->
-                        if (sheet.link.id == link.id) {
-                            sheet.copy(link = sheet.link.copy(isFavorite = target))
-                        } else {
-                            sheet
-                        }
+                        if (sheet.link.id == link.id) sheet.copy(link = sheet.link.copy(rating = target)) else sheet
                     },
-                    message = if (target) "즐겨찾기에 추가했어요" else "즐겨찾기에서 뺄어요",
+                    message = if (target == 0) "별점을 지웠어요" else "별점 ${target}점으로 표시했어요",
+                )
+            }
+            refresh()
+        }
+    }
+
+    fun setFlag(link: Link, flag: LinkFlag) {
+        viewModelScope.launch {
+            repository.setFlag(link.id, flag)
+            _state.update { current ->
+                current.copy(
+                    shareSheet = current.shareSheet?.let { sheet ->
+                        if (sheet.link.id == link.id) sheet.copy(link = sheet.link.copy(flag = flag)) else sheet
+                    },
+                    message = if (flag.isSet) "깃발을 꽂았어요 · ${flag.label}" else "깃발을 뺐어요",
                 )
             }
             refresh()
@@ -1014,7 +1121,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
      * 한 건씩 350ms 쉬어 가던 방식을 버리고 6개씩 동시에 받는다.
      * 진행률은 끝난 건수로 세고, 5건마다 화면을 새로 고친다.
      */
-    fun startAutoFetch(limit: Int = 30) {
+    fun startAutoFetch(limit: Int = AUTO_FETCH_BATCH) {
         if (autoFetchJob?.isActive == true) return
         autoFetchJob = viewModelScope.launch {
             val pending = repository.pending(limit)
@@ -1058,6 +1165,29 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             maybeAutoClassify()
+        }
+    }
+
+    /**
+     * 제목·썸네일이 비어 있는 링크의 실패 표시를 되돌리고 다시 채운다.
+     * 한 번 실패한 링크(`fetched_at`·`image_tried_at`)도 이 버튼으로는 다시 시도한다.
+     */
+    fun retryUncollected() {
+        viewModelScope.launch {
+            val prepared = runCatching { repository.resetUncollected() }.getOrDefault(0)
+            val thumbed = runCatching { repository.backfillOfflineThumbnails() }.getOrDefault(0)
+            if (thumbed > 0) refresh()
+            _state.update {
+                it.copy(
+                    message = if (prepared > 0) {
+                        "제목·썸네일을 다시 채울 링크 ${prepared}건을 준비했어요"
+                    } else {
+                        "다시 채울 링크가 없어요"
+                    },
+                )
+            }
+            startAutoFetch(limit = AUTO_FETCH_BATCH)
+            fillThumbnails(limit = IMAGE_FILL_PER_LAUNCH)
         }
     }
 
@@ -1166,7 +1296,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                 ),
             )
         }
-        if (result.added > 0) startAutoFetch(limit = 30)
+        if (result.added > 0) startAutoFetch(limit = AUTO_FETCH_BATCH)
     }
 
     fun dismissImportSummary() {
@@ -1245,9 +1375,13 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         /** 제목을 동시에 받아 오는 개수. 사이트에 부담을 주지 않을 만큼만. */
         private const val AUTO_FETCH_CONCURRENCY = 6
 
-        /** 앱을 열 때마다 대표 이미지를 조용히 채우는 건수. */
-        private const val IMAGE_FILL_PER_LAUNCH = 12
+        /** 앱을 열 때 제목을 채우는 묶음 크기(1.7.0 에서 30 → 40). */
+        private const val AUTO_FETCH_BATCH = 40
+
+        /** 앱을 열 때마다 대표 이미지를 조용히 채우는 건수(1.7.0 에서 12 → 40). */
+        private const val IMAGE_FILL_PER_LAUNCH = 40
 
         private const val KEY_VIEW_MODE = "view_mode"
+        private const val KEY_SORT = "sort"
     }
 }

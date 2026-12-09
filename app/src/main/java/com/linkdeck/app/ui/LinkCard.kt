@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linkdeck.app.data.Link
+import com.linkdeck.app.data.LinkFlag
 import com.linkdeck.app.ui.theme.DeckColors
 
 private val BadgePalette = listOf(
@@ -156,7 +157,8 @@ fun SlimLinkRow(
     aiBusy: Boolean,
     ytBusy: Boolean,
     onClick: () -> Unit,
-    onToggleFavorite: () -> Unit,
+    onRating: (Int) -> Unit,
+    onFlag: (LinkFlag) -> Unit,
     onToggleRead: () -> Unit,
     onFetch: () -> Unit,
     onAiClassify: () -> Unit,
@@ -168,6 +170,7 @@ fun SlimLinkRow(
     modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember(link.id) { mutableStateOf(false) }
+    var markOpen by remember(link.id) { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val titleColor = if (link.isRead) {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f)
@@ -236,17 +239,6 @@ fun SlimLinkRow(
                     Spacer(Modifier.weight(1f))
                 }
                 SlimIcon(
-                    onClick = onToggleFavorite,
-                    description = if (link.isFavorite) "즐겨찾기 해제" else "즐겨찾기",
-                ) {
-                    Icon(
-                        imageVector = if (link.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = if (link.isFavorite) DeckColors.Star else muted.copy(alpha = 0.75f),
-                    )
-                }
-                SlimIcon(
                     onClick = onToggleRead,
                     description = if (link.isRead) "읽지 않음으로" else "읽음으로",
                 ) {
@@ -255,6 +247,17 @@ fun SlimLinkRow(
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                         tint = if (link.isRead) MaterialTheme.colorScheme.primary else muted.copy(alpha = 0.75f),
+                    )
+                }
+                Box {
+                    LinkMarkTrigger(link = link, onClick = { markOpen = true })
+                    LinkMarkMenu(
+                        expanded = markOpen,
+                        rating = link.rating,
+                        flag = link.flag,
+                        onDismiss = { markOpen = false },
+                        onRating = onRating,
+                        onFlag = onFlag,
                     )
                 }
                 Box {
@@ -318,7 +321,8 @@ fun GridLinkCard(
     aiBusy: Boolean,
     ytBusy: Boolean,
     onClick: () -> Unit,
-    onToggleFavorite: () -> Unit,
+    onRating: (Int) -> Unit,
+    onFlag: (LinkFlag) -> Unit,
     onToggleRead: () -> Unit,
     onFetch: () -> Unit,
     onAiClassify: () -> Unit,
@@ -330,6 +334,7 @@ fun GridLinkCard(
     modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember(link.id) { mutableStateOf(false) }
+    var markOpen by remember(link.id) { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val accent = MaterialTheme.colorScheme.primary
     val shape = RoundedCornerShape(16.dp)
@@ -435,17 +440,6 @@ fun GridLinkCard(
                     modifier = Modifier.weight(1f),
                 )
                 SlimIcon(
-                    onClick = onToggleFavorite,
-                    description = if (link.isFavorite) "즐겨찾기 해제" else "즐겨찾기",
-                ) {
-                    Icon(
-                        imageVector = if (link.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = if (link.isFavorite) DeckColors.Star else muted.copy(alpha = 0.8f),
-                    )
-                }
-                SlimIcon(
                     onClick = onToggleRead,
                     description = if (link.isRead) "읽지 않음으로" else "읽음으로",
                 ) {
@@ -454,6 +448,17 @@ fun GridLinkCard(
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                         tint = if (link.isRead) accent else muted.copy(alpha = 0.8f),
+                    )
+                }
+                Box {
+                    LinkMarkTrigger(link = link, onClick = { markOpen = true })
+                    LinkMarkMenu(
+                        expanded = markOpen,
+                        rating = link.rating,
+                        flag = link.flag,
+                        onDismiss = { markOpen = false },
+                        onRating = onRating,
+                        onFlag = onFlag,
                     )
                 }
                 Box {

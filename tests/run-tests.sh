@@ -6,9 +6,13 @@
 #   app/src/main/java/com/linkdeck/app/data/YouTubeParsing.kt
 #   app/src/main/java/com/linkdeck/app/data/PlaylistRss.kt
 #   app/src/main/java/com/linkdeck/app/data/UrlUtils.kt
+#   app/src/main/java/com/linkdeck/app/data/Link.kt
+#   app/src/main/java/com/linkdeck/app/data/LinkMarks.kt
+#   app/src/main/java/com/linkdeck/app/data/SearchQuery.kt
 #   app/src/main/java/com/linkdeck/app/data/MetadataHeuristics.kt
 #   app/src/main/java/com/linkdeck/app/data/TxtParser.kt
 #   app/src/main/java/com/linkdeck/app/data/BackupJson.kt
+#   app/src/main/java/com/linkdeck/app/data/BackupFormat.kt
 #   app/src/main/java/com/linkdeck/app/data/UrlMigration.kt
 #   app/src/main/java/com/linkdeck/app/data/SchemaUpgrade.kt
 #   tests/Harness.kt
@@ -45,9 +49,13 @@ mkdir -p "$OUT"
   "$ROOT/app/src/main/java/com/linkdeck/app/data/MiniJson.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/YouTubeParsing.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/UrlUtils.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/Link.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/LinkMarks.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/SearchQuery.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/MetadataHeuristics.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/TxtParser.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/BackupJson.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/BackupFormat.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/UrlMigration.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/SchemaUpgrade.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/PlaylistRss.kt" \

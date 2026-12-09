@@ -16,6 +16,11 @@ data class BackupLink(
     val category: String = "기타",
     val tags: List<String> = emptyList(),
     val note: String = "",
+    /** 별점 0~5 (1.7.0). 예전 백업은 `isFavorite: true` 를 5점으로 읽는다. */
+    val rating: Int = 0,
+    /** 4색 깃발 (1.7.0). 없으면 `none`. */
+    val flag: LinkFlag = LinkFlag.NONE,
+    /** 1.6.0 이하 백업의 즐겨찾기 값. [rating] 이 없을 때만 쓴다. */
     val isFavorite: Boolean = false,
     val isRead: Boolean = false,
     val resolvedUrl: String = "",
@@ -69,6 +74,8 @@ object BackupJson {
                 category = str(map, "category").ifBlank { "기타" },
                 tags = tags,
                 note = str(map, "note"),
+                rating = ratingOf(map),
+                flag = LinkFlag.fromKey(str(map, "flag")),
                 isFavorite = bool(map, "isFavorite"),
                 isRead = bool(map, "isRead"),
                 resolvedUrl = str(map, "resolvedUrl"),
@@ -82,6 +89,22 @@ object BackupJson {
     }
 
     private fun str(map: Map<*, *>, key: String): String = (map[key] as? String)?.trim().orEmpty()
+
+    /**
+     * 별점 읽기.
+     * - `rating` 이 있으면 0~5 로 다듬어 쓴다.
+     * - 없으면 예전 백업의 `isFavorite: true` 를 5점으로 본다(1.6.0 이하 백업 호환).
+     */
+    private fun ratingOf(map: Map<*, *>): Int {
+        val raw = map["rating"]
+        val parsed = when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
+        }
+        if (parsed != null) return LinkMarks.normalizeRating(parsed)
+        return LinkMarks.ratingForFavorite(bool(map, "isFavorite"), 0)
+    }
 
     private fun bool(map: Map<*, *>, key: String): Boolean = when (val value = map[key]) {
         is Boolean -> value

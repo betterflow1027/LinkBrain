@@ -35,7 +35,7 @@ object BackupFormat {
 
     const val APP = BackupJson.APP
     const val FORMAT = BackupJson.FORMAT
-    const val VERSION = 2
+    const val VERSION = 3
 
     private val STAMP = "yyyy-MM-dd HH:mm"
 
@@ -59,6 +59,8 @@ object BackupFormat {
                 "category" to jsonString(link.category),
                 "tags" to link.tags.joinToString(", ", "[", "]") { jsonString(it) },
                 "note" to jsonString(link.note),
+                "rating" to link.rating.toString(),
+                "flag" to jsonString(link.flag.key),
                 "isFavorite" to link.isFavorite.toString(),
                 "isRead" to link.isRead.toString(),
                 "resolvedUrl" to jsonString(link.resolvedUrl),
@@ -160,7 +162,8 @@ object BackupFormat {
                 val meta = buildList {
                     if (link.badgeLabel.isNotBlank()) add(link.badgeLabel)
                     if (link.shortDate.isNotBlank()) add(link.shortDate)
-                    if (link.isFavorite) add("★")
+                    if (link.rating > 0) add("★".repeat(link.rating))
+                    if (link.flag.isSet) add("깃발: ${link.flag.label}")
                 }.joinToString(" · ")
                 if (meta.isNotBlank()) builder.appendLine("  - $meta")
                 inline(link.aiSummary).takeIf { it.isNotBlank() }?.let {

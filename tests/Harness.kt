@@ -966,6 +966,271 @@ fun main() {
     eq("중복: 빈 목록", 0, PlaylistRss.dedupe(emptyList()).size)
     eq("중복: 하나뿐이면 그대로", 1, PlaylistRss.dedupe(dup.take(1)).size)
 
+    // ---------------------------------------------------------------- 별점·깃발 (DB v8, 1.7.0)
+    // 별점 규칙
+    eq("별점 7 → 5", 5, LinkMarks.normalizeRating(7))
+    eq("별점 -1 → 0", 0, LinkMarks.normalizeRating(-1))
+    eq("별점 3 그대로", 3, LinkMarks.normalizeRating(3))
+    eq("다른 별을 누르면 그 별", 2, LinkMarks.nextRating(4, 2))
+    eq("같은 별을 다시 누르면 0", 0, LinkMarks.nextRating(4, 4))
+    eq("0점에서 3점", 3, LinkMarks.nextRating(0, 3))
+    eq("0점을 다시 눌러도 0", 0, LinkMarks.nextRating(0, 0))
+    eq("즐겨찾기는 5점", 5, LinkMarks.ratingForFavorite(true, 0))
+    eq("이미 매긴 별점은 유지", 3, LinkMarks.ratingForFavorite(true, 3))
+    eq("즐겨찾기 아니면 0", 0, LinkMarks.ratingForFavorite(false, 0))
+    eq("별점 배지", "★4", LinkMarks.badge(4))
+    eq("별점 없으면 배지 없음", "", LinkMarks.badge(0))
+
+    // 별점·깃발 조건
+    check("별점 3은 ★3+ 통과", LinkMarks.matchesRating(3, 3))
+    check("별점 2는 ★3+ 탈락", !LinkMarks.matchesRating(2, 3))
+    check("별점 2는 ★3+ 제외 통과", LinkMarks.matchesRating(2, 3, excluded = true))
+    check("별점 3은 ★3+ 제외 탈락", !LinkMarks.matchesRating(3, 3, excluded = true))
+    check("별점 조건 없으면 모두 통과", LinkMarks.matchesRating(0, null))
+    check("빨강 깃발 포함", LinkMarks.matchesFlag(LinkFlag.RED, setOf(LinkFlag.RED), emptySet()))
+    check("파랑 깃발은 빨강 조건에서 탈락", !LinkMarks.matchesFlag(LinkFlag.BLUE, setOf(LinkFlag.RED), emptySet()))
+    check("빨강 깃발 제외", !LinkMarks.matchesFlag(LinkFlag.RED, emptySet(), setOf(LinkFlag.RED)))
+    check("깃발 조건 없으면 모두 통과", LinkMarks.matchesFlag(LinkFlag.NONE, emptySet(), emptySet()))
+
+    // 깃발 값
+    eq("깃발 none", LinkFlag.NONE, LinkFlag.fromKey("none"))
+    eq("깃발 대소문자 무시", LinkFlag.RED, LinkFlag.fromKey("RED"))
+    eq("모르는 깃발은 없음", LinkFlag.NONE, LinkFlag.fromKey("purple"))
+    eq("빈 깃발은 없음", LinkFlag.NONE, LinkFlag.fromKey(null))
+    eq("하양 깃발 키", "white", LinkFlag.WHITE.key)
+    check("없음은 안 꽂힘", !LinkFlag.NONE.isSet)
+    check("하양은 꽂힘", LinkFlag.WHITE.isSet)
+
+    // 필터 · 정렬
+    val ratedLink = markLink("ld-r4", rating = 4)
+    val unratedLink = markLink("ld-r0", rating = 0)
+    val redLink = markLink("ld-red", flag = LinkFlag.RED)
+    check("별점 탭은 별점 있는 링크만", LinkMarks.matchesFilter(LinkFilter.Stars, ratedLink))
+    check("별점 탭은 0점 탈락", !LinkMarks.matchesFilter(LinkFilter.Stars, unratedLink))
+    check("깃발 탭은 깃발 있는 링크만", LinkMarks.matchesFilter(LinkFilter.Flagged, redLink))
+    check("깃발 탭은 깃발 없음 탈락", !LinkMarks.matchesFilter(LinkFilter.Flagged, unratedLink))
+    check("전체 탭은 모두", LinkMarks.matchesFilter(LinkFilter.All, unratedLink))
+    eq("별점 탭 키", "rating", LinkFilter.Stars.key)
+    eq("깃발 탭 키", "flag", LinkFilter.Flagged.key)
+
+    eq("정렬 기본값", LinkSort.NEWEST, LinkSort.fromKey(null))
+    eq("정렬 저장값 읽기", LinkSort.RATING_DESC, LinkSort.fromKey("rating"))
+    eq("최신순 ORDER BY", "timestamp DESC, id DESC", LinkMarks.sortClause(LinkSort.NEWEST))
+    eq("오래된순 ORDER BY", "timestamp ASC, id ASC", LinkMarks.sortClause(LinkSort.OLDEST))
+    eq("별점순 ORDER BY", "rating DESC, timestamp DESC, id DESC", LinkMarks.sortClause(LinkSort.RATING_DESC))
+
+    val sortable = listOf(
+        markLink("ld-a", rating = 2, timestamp = "2026-12-01 10:00"),
+        markLink("ld-b", rating = 5, timestamp = "2026-11-20 09:00"),
+        markLink("ld-c", rating = 5, timestamp = "2026-12-05 12:00"),
+        markLink("ld-d", rating = 0, timestamp = "2026-12-03 08:00"),
+    )
+    eq(
+        "최신순 정렬",
+        listOf("ld-c", "ld-d", "ld-a", "ld-b"),
+        sortable.sortedWith(LinkMarks.comparator(LinkSort.NEWEST)).map { it.id },
+    )
+    eq(
+        "오래된순 정렬",
+        listOf("ld-b", "ld-a", "ld-d", "ld-c"),
+        sortable.sortedWith(LinkMarks.comparator(LinkSort.OLDEST)).map { it.id },
+    )
+    eq(
+        "별점 높은 순(같으면 최신)",
+        listOf("ld-c", "ld-b", "ld-a", "ld-d"),
+        sortable.sortedWith(LinkMarks.comparator(LinkSort.RATING_DESC)).map { it.id },
+    )
+    check("예전 즐겨찾기 링크는 별점으로 읽힌다", markLink("ld-fav", rating = 5).isFavorite)
+    check("0점 링크는 즐겨찾기 아님", !unratedLink.isFavorite)
+
+    // DB v8 문장
+    val v8 = SchemaUpgrade.ratingFlagStatements(listOf("id", "url", "is_favorite"))
+    eq("v8: 컬럼 두 개 + 즐겨찾기 이전", 3, v8.size)
+    eq(
+        "v8: rating ALTER 문",
+        "ALTER TABLE links ADD COLUMN rating INTEGER NOT NULL DEFAULT 0",
+        v8.getOrNull(0),
+    )
+    eq(
+        "v8: flag ALTER 문",
+        "ALTER TABLE links ADD COLUMN flag TEXT NOT NULL DEFAULT 'none'",
+        v8.getOrNull(1),
+    )
+    check("v8: 즐겨찾기 → 5점 UPDATE", v8.getOrNull(2)?.contains("SET rating = 5") == true)
+    check("v8: UPDATE 는 is_favorite = 1", v8.getOrNull(2)?.contains("WHERE is_favorite = 1") == true)
+    check("v8: 이미 별점 있는 행은 그대로", v8.getOrNull(2)?.contains("rating = 0") == true)
+    val v8Again = SchemaUpgrade.ratingFlagStatements(listOf("id", "url", "rating", "flag"))
+    eq("v8: 이미 있으면 UPDATE 하나만", 1, v8Again.size)
+    check("v8: 두 번 실행해도 ALTER 없음", v8Again.none { it.startsWith("ALTER") })
+    check(
+        "v8: 대소문자만 달라도 있음으로 봄",
+        SchemaUpgrade.ratingFlagStatements(listOf("RATING", "FLAG")).none { it.startsWith("ALTER") },
+    )
+    check(
+        "v8: 일부만 있으면 없는 것만 더함",
+        SchemaUpgrade.ratingFlagStatements(listOf("rating"))
+            .any { it.startsWith("ALTER TABLE links ADD COLUMN flag") },
+    )
+
+    // JSON 백업의 별점·깃발
+    val markBackup = """
+        {"app":"LinkDeck","format":"linkdeck-backup","version":3,"count":3,"items":[
+          {"url":"https://example.com/rated","title":"별점","rating":4,"flag":"blue"},
+          {"url":"https://example.com/old","title":"예전 즐겨찾기","isFavorite":true},
+          {"url":"https://example.com/plain","title":"그냥"}
+        ]}
+    """
+    val markRestored = BackupJson.parse(markBackup)
+    eq("백업 rating", 4, markRestored?.getOrNull(0)?.rating)
+    eq("백업 flag", LinkFlag.BLUE, markRestored?.getOrNull(0)?.flag)
+    eq("예전 즐겨찾기 → 5점", 5, markRestored?.getOrNull(1)?.rating)
+    check("예전 즐겨찾기 isFavorite 유지", markRestored?.getOrNull(1)?.isFavorite == true)
+    eq("별점 없는 항목은 0", 0, markRestored?.getOrNull(2)?.rating)
+    eq("깃발 없는 항목은 none", LinkFlag.NONE, markRestored?.getOrNull(2)?.flag)
+    val outOfRange = """
+        {"app":"LinkDeck","format":"linkdeck-backup","version":3,"items":[
+          {"url":"https://example.com/x","rating":9,"flag":"purple"}
+        ]}
+    """
+    eq("백업 별점은 0~5 로 다듬음", 5, BackupJson.parse(outOfRange)?.firstOrNull()?.rating)
+    eq("백업 모르는 깃발은 없음", LinkFlag.NONE, BackupJson.parse(outOfRange)?.firstOrNull()?.flag)
+
+    val exportedMark = BackupFormat.toJson(
+        listOf(markLink("ld-export", rating = 4, flag = LinkFlag.RED).copy(title = "내보내기")),
+    )
+    check("백업 JSON 에 rating", exportedMark.contains("\"rating\": 4"))
+    check("백업 JSON 에 flag", exportedMark.contains("\"flag\": \"red\""))
+    check("백업 JSON 에 isFavorite 유지", exportedMark.contains("\"isFavorite\": true"))
+    val exportedAgain = BackupJson.parse(exportedMark)?.firstOrNull()
+    eq("백업 왕복 rating", 4, exportedAgain?.rating)
+    eq("백업 왕복 flag", LinkFlag.RED, exportedAgain?.flag)
+
+    // 검색 연산자 star: / flag:
+    val starThree = SearchQuery.parse("star:3+").toSql()
+    check("star:3+ SQL", starThree?.where?.contains("rating >= ?") == true && starThree?.args == listOf("3"))
+    val starFive = SearchQuery.parse("star:5").toSql()
+    check("star:5 SQL", starFive?.where?.contains("rating = ?") == true && starFive?.args == listOf("5"))
+    val starNone = SearchQuery.parse("star:none").toSql()
+    check("star:none SQL", starNone?.where?.contains("rating = ?") == true && starNone?.args == listOf("0"))
+    val notStarThree = SearchQuery.parse("-star:3+").toSql()
+    check(
+        "-star:3+ SQL",
+        notStarThree?.where?.contains("rating < ?") == true && notStarThree?.args == listOf("3"),
+    )
+    val notStarFive = SearchQuery.parse("-star:5").toSql()
+    check(
+        "-star:5 SQL",
+        notStarFive?.where?.contains("rating <> ?") == true && notStarFive?.args == listOf("5"),
+    )
+    val flagRed = SearchQuery.parse("flag:red").toSql()
+    check("flag:red SQL", flagRed?.where?.contains("flag IN (?)") == true && flagRed?.args == listOf("red"))
+    val flagNone = SearchQuery.parse("flag:none").toSql()
+    check("flag:none SQL", flagNone?.where?.contains("flag IN (?)") == true && flagNone?.args == listOf("none"))
+    val notFlagRed = SearchQuery.parse("-flag:red").toSql()
+    check(
+        "-flag:red SQL",
+        notFlagRed?.where?.contains("flag NOT IN (?)") == true && notFlagRed?.args == listOf("red"),
+    )
+    val koreanFlag = SearchQuery.parse("flag:파랑").toSql()
+    check("한국어 깃발 이름", koreanFlag?.args == listOf("blue"))
+    val mixedOperators = SearchQuery.parse("에이전트 star:4+ flag:blue").toSql()
+    check(
+        "검색어 + 별점 + 깃발 함께",
+        mixedOperators != null &&
+            mixedOperators.where.contains("rating >= ?") &&
+            mixedOperators.where.contains("flag IN (?)") &&
+            mixedOperators.args.containsAll(listOf("4", "blue")),
+    )
+    check("별점 연산자가 검색어로 새지 않음", SearchQuery.parse("star:3+").groups.all { it.terms.isEmpty() })
+    check("깃발 연산자가 검색어로 새지 않음", SearchQuery.parse("flag:red").groups.all { it.terms.isEmpty() })
+    check("is:star 는 별점 조건", SearchQuery.parse("is:star").toSql()?.where?.contains("rating > 0") == true)
+    check("is:star 아닌 것은 별점 없음", SearchQuery.parse("-is:star").toSql()?.where?.contains("rating = 0") == true)
+    check("별점 연산자 없는 검색은 그대로", SearchQuery.parse("고양이").toSql()?.args?.get(0) == "%고양이%")
+
+    // ---------------------------------------------------------------- X 본문 대체(fxtwitter) · 브라우저 재시도
+    eq("X 상태 주소 해석", "jack", MetadataHeuristics.xStatus("https://x.com/jack/status/20")?.handle)
+    eq("X 글 번호 해석", "20", MetadataHeuristics.xStatus("https://x.com/jack/status/20?s=20")?.id)
+    eq("twitter.com 주소도", "jack", MetadataHeuristics.xStatus("https://twitter.com/jack/status/20")?.handle)
+    eq("모바일 X 주소", "jack", MetadataHeuristics.xStatus("https://mobile.twitter.com/jack/status/20")?.handle)
+    eq("i/web 상태 주소", "20", MetadataHeuristics.xStatus("https://x.com/i/web/status/20")?.id)
+    check("프로필 주소는 상태 아님", MetadataHeuristics.xStatus("https://x.com/jack") == null)
+    check("다른 사이트 상태 아님", MetadataHeuristics.xStatus("https://example.com/jack/status/20") == null)
+    eq(
+        "fxtwitter 주소",
+        "https://api.fxtwitter.com/jack/status/20",
+        MetadataHeuristics.fxTwitterEndpoint("https://x.com/jack/status/20"),
+    )
+    check("상태 주소가 아니면 fxtwitter 없음", MetadataHeuristics.fxTwitterEndpoint("https://x.com/jack") == null)
+
+    val fxJson =
+        """{"code":200,"message":"OK","tweet":{"text":"just setting up my twttr","author":{"name":"jack","screen_name":"jack"},"media":{"photos":[{"url":"https://pbs.twimg.com/media/abc.jpg"}]}}}"""
+    val fx = MetadataHeuristics.parseFxTwitter(fxJson)
+    eq("fxtwitter 제목", "@jack: just setting up my twttr", fx?.title)
+    eq("fxtwitter 본문", "just setting up my twttr", fx?.description)
+    eq("fxtwitter 사진", "https://pbs.twimg.com/media/abc.jpg", fx?.imageUrl)
+    val fxVideo =
+        """{"tweet":{"text":"영상 트윗","author":{"screen_name":"someone"},"media":{"videos":[{"thumbnail_url":"https://pbs.twimg.com/video/thumb.jpg"}]}}}"""
+    eq(
+        "fxtwitter 영상 썸네일",
+        "https://pbs.twimg.com/video/thumb.jpg",
+        MetadataHeuristics.parseFxTwitter(fxVideo)?.imageUrl,
+    )
+    eq(
+        "fxtwitter 글쓴이 없으면 본문만",
+        "본문만",
+        MetadataHeuristics.parseFxTwitter("""{"tweet":{"text":"본문만"}}""")?.title,
+    )
+    check("fxtwitter 본문이 비면 null", MetadataHeuristics.parseFxTwitter("""{"tweet":{"text":""}}""") == null)
+    check("fxtwitter tweet 이 없으면 null", MetadataHeuristics.parseFxTwitter("""{"code":404}""") == null)
+    check("fxtwitter 아닌 응답", MetadataHeuristics.parseFxTwitter("<html>404</html>") == null)
+
+    // 유튜브 썸네일은 네트워크 없이 주소만으로
+    eq(
+        "유튜브 오프라인 썸네일",
+        "https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        MetadataHeuristics.offlineThumbnail("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    )
+    eq(
+        "youtu.be 오프라인 썸네일",
+        "https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        MetadataHeuristics.offlineThumbnail("https://youtu.be/dQw4w9WgXcQ"),
+    )
+    eq(
+        "최종 주소로도 썸네일",
+        "https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        MetadataHeuristics.offlineThumbnail("https://example.com/a", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    )
+    eq("유튜브 아니면 오프라인 썸네일 없음", "", MetadataHeuristics.offlineThumbnail("https://example.com/a"))
+
+    // 브라우저(WebView)로 다시 열지 판단
+    check(
+        "share.google 은 브라우저",
+        MetadataHeuristics.needsBrowser("https://share.google/abc", "https://share.google/abc", ""),
+    )
+    check(
+        "search.app 은 브라우저",
+        MetadataHeuristics.needsBrowser("https://search.app/abc", "https://search.app/abc", ""),
+    )
+    check("짧은 주소에 머문 경우", MetadataHeuristics.needsBrowser("https://bit.ly/x", "https://bit.ly/x", "제목"))
+    check(
+        "인스타그램 제목 없음",
+        MetadataHeuristics.needsBrowser("https://www.instagram.com/p/ABC", "https://www.instagram.com/p/ABC", ""),
+    )
+    check(
+        "X 제목 없음",
+        MetadataHeuristics.needsBrowser("https://x.com/jack/status/20", "https://x.com/jack/status/20", ""),
+    )
+    check(
+        "일반 사이트 제목 있으면 안 엶",
+        !MetadataHeuristics.needsBrowser("https://example.com/a", "https://example.com/a", "고양이"),
+    )
+    check(
+        "일반 사이트 제목 없어도 안 엶",
+        !MetadataHeuristics.needsBrowser("https://example.com/a", "https://example.com/a", ""),
+    )
+    check("브라우저 전용 호스트", MetadataHeuristics.isBrowserOnlyHost("www.threads.net"))
+    check("일반 호스트는 아님", !MetadataHeuristics.isBrowserOnlyHost("example.com"))
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
@@ -1011,3 +1276,22 @@ private fun applyMigration(rows: List<UrlMigration.Row>, plan: UrlMigration.Plan
     check("적용 중 UNIQUE(url) 유지", urls.size == urls.toSet().size, urls.toString())
     return table.values.toList()
 }
+
+/** 별점·깃발 테스트에 쓰는 링크. */
+private fun markLink(
+    id: String,
+    rating: Int = 0,
+    flag: LinkFlag = LinkFlag.NONE,
+    timestamp: String = "2026-12-01 10:00",
+): Link = Link(
+    id = id,
+    url = "https://example.com/$id",
+    date = timestamp.take(10),
+    timestamp = timestamp,
+    title = "링크 $id",
+    source = "기타",
+    category = "기타",
+    domain = "example.com",
+    rating = rating,
+    flag = flag,
+)

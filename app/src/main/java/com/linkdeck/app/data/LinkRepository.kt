@@ -66,7 +66,32 @@ class LinkRepository(context: Context) {
     /** 대표 이미지가 비어 있는 링크 (앱을 열 때 조용히 채울 대상). */
     suspend fun pendingThumbnails(limit: Int): List<Link> = withContext(io) { db.pendingThumbnails(limit) }
 
+    /**
+     * 주소만으로 썸네일이 정해지는 유튜브 링크의 대표 이미지를 네트워크 없이 바로 채운다.
+     * 앱을 열 때 한 번 돌려, 1.6.0 이전에 들어온 영상 링크에도 썸네일이 보이게 한다.
+     */
+    suspend fun backfillOfflineThumbnails(): Int = withContext(io) {
+        var changed = 0
+        for (link in db.pendingOfflineThumbnails()) {
+            val image = MetadataHeuristics.offlineThumbnail(link.url, link.openUrl)
+            if (image.isNotBlank()) {
+                db.setImage(link.id, image)
+                changed++
+            }
+        }
+        changed
+    }
+
+    /** 제목·썸네일이 비어 있는 링크를 다시 시도할 수 있게 표시를 되돌린다. */
+    suspend fun resetUncollected(): Int = withContext(io) { db.resetUncollected() }
+
     suspend fun setFavorite(id: String, favorite: Boolean) = withContext(io) { db.setFavorite(id, favorite) }
+
+    /** 별점 0~5 저장. `is_favorite` 도 함께 맞춘다. */
+    suspend fun setRating(id: String, rating: Int) = withContext(io) { db.setRating(id, rating) }
+
+    /** 4색 깃발 저장. */
+    suspend fun setFlag(id: String, flag: LinkFlag) = withContext(io) { db.setFlag(id, flag) }
 
     suspend fun setRead(id: String, read: Boolean) = withContext(io) { db.setRead(id, read) }
 

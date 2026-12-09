@@ -17,7 +17,10 @@ data class Link(
     val sourceLabel: String = "",
     val tags: List<String> = emptyList(),
     val note: String = "",
-    val isFavorite: Boolean = false,
+    /** 별점 0~5. 0 은 별점 없음. */
+    val rating: Int = 0,
+    /** 4색 깃발(없음·빨강·파랑·하양). */
+    val flag: LinkFlag = LinkFlag.NONE,
     val isRead: Boolean = false,
     val resolvedUrl: String = "",
     val description: String = "",
@@ -32,6 +35,9 @@ data class Link(
     val summaryKind: String = "",
 ) {
     val hasTitle: Boolean get() = title.isNotBlank()
+
+    /** 예전 즐겨찾기 표시. 별점이 1점 이상이면 즐겨찾기로 본다(1.6.0 이하 호환). */
+    val isFavorite: Boolean get() = rating > 0
 
     /** 카드에 보여줄 요약: AI 요약이 있으면 그것, 없으면 페이지 설명. */
     val summaryText: String get() = aiSummary.ifBlank { description }
@@ -88,7 +94,10 @@ data class Link(
 data class LinkCounts(
     val total: Int = 0,
     val unread: Int = 0,
-    val favorites: Int = 0,
+    /** 별점이 있는 링크 수 ('별점' 탭) */
+    val rated: Int = 0,
+    /** 깃발이 꽂힌 링크 수 ('깃발' 탭) */
+    val flagged: Int = 0,
     /** AI·유튜브 요약이 있는 링크 수 ('AI 요약' 탭) */
     val summarized: Int = 0,
 )
@@ -124,21 +133,43 @@ data class NewLink(
     val imageUrl: String = "",
 )
 
+/** 목록 정렬. 마지막 값은 1.7.0 에서 더한 '별점 높은 순'. */
+enum class LinkSort(val key: String, val label: String) {
+    NEWEST("newest", "최신순"),
+    OLDEST("oldest", "오래된순"),
+    RATING_DESC("rating", "별점 높은 순");
+
+    companion object {
+        fun fromKey(key: String?): LinkSort = entries.firstOrNull { it.key == key } ?: NEWEST
+    }
+}
+
 /** 한 번의 조회 조건. */
 data class LinkQuery(
     val filter: LinkFilter = LinkFilter.All,
     val search: String = "",
-    val descending: Boolean = true,
+    val sort: LinkSort = LinkSort.NEWEST,
     val includeDomains: Set<String> = emptySet(),
     val excludeDomains: Set<String> = emptySet(),
     val includeCategories: Set<String> = emptySet(),
     val excludeCategories: Set<String> = emptySet(),
-)
+    /** `별점 N+` 조건. null 이면 별점 조건 없음. */
+    val minRating: Int? = null,
+    /** true 면 `별점 N+` 를 반대로(N 미만) 적용한다. */
+    val minRatingExcluded: Boolean = false,
+    val includeFlags: Set<LinkFlag> = emptySet(),
+    val excludeFlags: Set<LinkFlag> = emptySet(),
+) {
+    val descending: Boolean get() = sort != LinkSort.OLDEST
+}
 
 /** 필터 종류 */
 sealed class LinkFilter(val label: String) {
     data object All : LinkFilter("전체")
-    data object Favorites : LinkFilter("즐겨찾기")
+    /** 별점이 1점 이상인 링크만. */
+    data object Stars : LinkFilter("별점")
+    /** 깃발이 꽂힌 링크만. */
+    data object Flagged : LinkFilter("깃발")
     data object Unread : LinkFilter("안 읽음")
     /** AI·유튜브 요약이 있는 링크만. */
     data object AiSummary : LinkFilter("AI 요약")
@@ -148,7 +179,8 @@ sealed class LinkFilter(val label: String) {
     val key: String
         get() = when (this) {
             is All -> "all"
-            is Favorites -> "fav"
+            is Stars -> "rating"
+            is Flagged -> "flag"
             is Unread -> "unread"
             is AiSummary -> "ai"
             is BySource -> "src:$source"

@@ -55,6 +55,11 @@ object MetadataHeuristics {
 
     private val X_HOSTS = setOf("x.com", "twitter.com", "mobile.twitter.com", "www.twitter.com")
 
+    /** 자바스크립트로 화면을 그려 OkHttp 로는 제목을 얻기 어려운 사이트. */
+    private val BROWSER_ONLY_HOSTS = setOf(
+        "instagram.com", "threads.net", "threads.com", "facebook.com", "tiktok.com", "linkedin.com",
+    )
+
     // ------------------------------------------------------------ 제목 판정
 
     /** 페이지가 준 제목이 껍데기인지. [baseUrl] 은 최종 주소. */
@@ -165,7 +170,7 @@ object MetadataHeuristics {
             )
         }
         val host = UrlUtils.domainOf(url)
-        if (isXHost(host) && xStatusId(url) != null) {
+        if (isXHost(host) && xStatus(url) != null) {
             return OEmbedRequest(
                 OEmbedKind.X,
                 "https://publish.twitter.com/oembed?url=${encode(url)}&omit_script=1&dnt=true",
@@ -214,6 +219,87 @@ object MetadataHeuristics {
         if (host.isEmpty()) return false
         return host in REDIRECT_WRAPPER_HOSTS || host.endsWith(".t.co") || host.endsWith(".bit.ly")
     }
+
+    /** 자바스크립트 전용 사이트(X·인스타그램 등)인지. */
+    fun isBrowserOnlyHost(host: String): Boolean {
+        val h = host.lowercase().removePrefix("www.")
+        if (isXHost(h)) return true
+        return BROWSER_ONLY_HOSTS.any { h == it || h.endsWith(".$it") }
+    }
+
+    /**
+     * HTML 을 받아 왔는데도 브라우저(WebView)로 한 번 더 열어 볼지.
+     *
+     * - 짧은 주소(share.google·search.app·t.co)에 머물렀거나 원래 주소가 짧은 주소면 다시 연다.
+     * - 제목이 비었고 X·인스타그램처럼 자바스크립트로 그리는 사이트면 다시 연다.
+     */
+    fun needsBrowser(originalUrl: String, finalUrl: String, title: String): Boolean {
+        if (isRedirectWrapper(originalUrl) || isRedirectWrapper(finalUrl)) return true
+        if (title.isBlank()) {
+            return isBrowserOnlyHost(UrlUtils.domainOf(finalUrl.ifBlank { originalUrl }))
+        }
+        return false
+    }
+
+    // ------------------------------------------------------------ X(트위터) 본문 대체 경로
+
+    /** X 상태 주소의 글쓴이 아이디와 글 번호. */
+    data class XStatus(val handle: String, val id: String)
+
+    /** `x.com/{user}/status/{id}` · `twitter.com/...` · `x.com/i/web/status/{id}` 를 해석한다. */
+    fun xStatus(url: String): XStatus? {
+        val host = UrlUtils.domainOf(url)
+        if (!isXHost(host)) return null
+        val rest = url.substringAfter("://", "").substringBefore('?').substringBefore('#')
+        val segments = rest.substringAfter('/', "").split('/').filter { it.isNotBlank() }
+        val index = segments.indexOfFirst { it == "status" || it == "statuses" }
+        if (index <= 0) return null
+        val id = segments.getOrNull(index + 1) ?: return null
+        if (id.isEmpty() || !id.all { it.isDigit() }) return null
+        val handle = segments.take(index).lastOrNull { it != "web" } ?: return null
+        return XStatus(handle, id)
+    }
+
+    /**
+     * publish.twitter.com oEmbed 가 실패했을 때 쓰는 fxtwitter JSON 주소.
+     * `https://api.fxtwitter.com/{아이디}/status/{글번호}`
+     */
+    fun fxTwitterEndpoint(url: String): String? = xStatus(url)?.let {
+        "https://api.fxtwitter.com/${it.handle}/status/${it.id}"
+    }
+
+    /**
+     * fxtwitter JSON 에서 트윗 본문·글쓴이·사진/영상 썸네일을 뽑는다.
+     * 제목은 `@아이디: 본문` 모양으로 만든다. 쓸 만한 본문이 없으면 null.
+     */
+    fun parseFxTwitter(json: String): OEmbedData? {
+        val root = MiniJson.parse(json) as? Map<*, *> ?: return null
+        val tweet = root["tweet"] as? Map<*, *> ?: return null
+        val text = tidy(MiniJson.str(tweet, "text").orEmpty())
+        if (text.isBlank()) return null
+        val author = tweet["author"] as? Map<*, *>
+        val handle = author?.let { MiniJson.str(it, "screen_name").orEmpty() }.orEmpty().trim()
+        val media = tweet["media"] as? Map<*, *>
+        val photo = MiniJson.maps(media?.get("photos")).firstOrNull()
+        val video = MiniJson.maps(media?.get("videos")).firstOrNull()
+        val image = cleanImageUrl(photo?.let { MiniJson.str(it, "url").orEmpty() }.orEmpty())
+            .ifBlank { cleanImageUrl(video?.let { MiniJson.str(it, "thumbnail_url").orEmpty() }.orEmpty()) }
+        val title = if (handle.isNotBlank()) "@$handle: $text" else text
+        return OEmbedData(
+            title = title.take(280),
+            description = text.take(500),
+            imageUrl = image,
+        )
+    }
+
+    // ------------------------------------------------------------ 네트워크 없는 썸네일
+
+    /**
+     * 페이지를 열지 않아도 알 수 있는 대표 이미지.
+     * 유튜브 영상은 videoId 로 `hqdefault.jpg` 주소가 정해져 있어 바로 채울 수 있다.
+     */
+    fun offlineThumbnail(url: String, resolvedUrl: String = ""): String =
+        youtubeThumbnail(url).ifBlank { youtubeThumbnail(resolvedUrl) }
 
     // ------------------------------------------------------------ 대표 이미지 (og:image)
 
@@ -357,14 +443,6 @@ object MetadataHeuristics {
     }
 
     // ------------------------------------------------------------ 내부
-
-    private fun xStatusId(url: String): String? {
-        val path = url.substringAfter("://", "").substringAfter('/', "")
-        val segments = path.substringBefore('?').substringBefore('#').split('/').filter { it.isNotBlank() }
-        val index = segments.indexOfFirst { it == "status" || it == "statuses" }
-        if (index < 0) return null
-        return segments.getOrNull(index + 1)?.takeIf { id -> id.isNotEmpty() && id.all { it.isDigit() } }
-    }
 
     private fun xTextFromHtml(html: String): String {
         if (html.isBlank()) return ""

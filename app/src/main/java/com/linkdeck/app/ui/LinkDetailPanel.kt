@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.linkdeck.app.data.Link
+import com.linkdeck.app.data.LinkFlag
 
 /**
  * 폴더블 펼친 화면(600.dp 이상)의 우측 상세 창.
@@ -69,7 +70,8 @@ fun LinkDetailPanel(
     aiBusy: Boolean,
     ytBusy: Boolean,
     onOpenBrowser: () -> Unit,
-    onToggleFavorite: () -> Unit,
+    onRating: (Int) -> Unit,
+    onFlag: (LinkFlag) -> Unit,
     onToggleRead: () -> Unit,
     onFetch: () -> Unit,
     onAiClassify: () -> Unit,
@@ -118,14 +120,6 @@ fun LinkDetailPanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = onToggleFavorite, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    imageVector = if (link.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                    contentDescription = if (link.isFavorite) "즐겨찾기 해제" else "즐겨찾기",
-                    tint = if (link.isFavorite) Color(0xFFF5A623) else MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
             IconButton(onClick = onToggleRead, modifier = Modifier.size(32.dp)) {
                 Icon(
                     imageVector = if (link.isRead) Icons.Rounded.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
@@ -195,6 +189,14 @@ fun LinkDetailPanel(
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.clickable { onOpenBrowser() },
+        )
+
+        Spacer(Modifier.height(12.dp))
+        LinkMarkControls(
+            rating = link.rating,
+            flag = link.flag,
+            onRating = onRating,
+            onFlag = onFlag,
         )
 
         Spacer(Modifier.height(10.dp))

@@ -32,6 +32,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 tags TEXT NOT NULL DEFAULT '',
                 note TEXT NOT NULL DEFAULT '',
                 is_favorite INTEGER NOT NULL DEFAULT 0,
+                rating INTEGER NOT NULL DEFAULT 0,
+                flag TEXT NOT NULL DEFAULT 'none',
                 is_read INTEGER NOT NULL DEFAULT 0,
                 resolved_url TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
@@ -48,6 +50,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX idx_links_timestamp ON $TABLE(timestamp DESC)")
         db.execSQL("CREATE INDEX idx_links_read ON $TABLE(is_read)")
         db.execSQL("CREATE INDEX idx_links_favorite ON $TABLE(is_favorite)")
+        db.execSQL("CREATE INDEX idx_links_rating ON $TABLE(rating)")
         db.execSQL("CREATE INDEX idx_links_source ON $TABLE(source)")
         db.execSQL("CREATE INDEX idx_links_domain ON $TABLE(domain)")
         db.execSQL("CREATE INDEX idx_links_category ON $TABLE(category)")
@@ -109,6 +112,13 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         // 이미 컬럼이 있으면 아무것도 하지 않는다(SchemaUpgrade 가 판단).
         if (oldVersion < 7) {
             for (sql in SchemaUpgrade.imageColumnStatements(columnNames(db, TABLE))) {
+                db.execSQL(sql)
+            }
+        }
+        // v8(1.7.0): 즐겨찾기 대신 별점(0~5)과 4색 깃발을 쓴다.
+        // 예전 즐겨찾기는 별점 5점으로 옮기고, 이미 있는 컬럼은 건너뛴다.
+        if (oldVersion < 8) {
+            for (sql in SchemaUpgrade.ratingFlagStatements(columnNames(db, TABLE))) {
                 db.execSQL(sql)
             }
         }
@@ -221,11 +231,12 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     fun counts(): LinkCounts = readableDatabase.rawQuery(
         "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0), " +
-            "COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0), " +
+            "COALESCE(SUM(CASE WHEN rating > 0 THEN 1 ELSE 0 END), 0), " +
+            "COALESCE(SUM(CASE WHEN flag <> 'none' THEN 1 ELSE 0 END), 0), " +
             "COALESCE(SUM(CASE WHEN TRIM(ai_summary) <> '' THEN 1 ELSE 0 END), 0) FROM $TABLE", null
     ).use { c ->
         if (c.moveToFirst()) {
-            LinkCounts(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3))
+            LinkCounts(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3), c.getInt(4))
         } else {
             LinkCounts()
         }
@@ -274,7 +285,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
         when (val filter = query.filter) {
             is LinkFilter.All -> Unit
-            is LinkFilter.Favorites -> and("is_favorite = 1")
+            is LinkFilter.Stars -> and("rating > 0")
+            is LinkFilter.Flagged -> and("flag <> 'none'")
             is LinkFilter.Unread -> and("is_read = 0")
             is LinkFilter.AiSummary -> and("TRIM(ai_summary) <> ''")
             is LinkFilter.BySource -> {
@@ -304,6 +316,18 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             and("category NOT IN (${query.excludeCategories.joinToString(",") { "?" }})")
             args.addAll(query.excludeCategories)
         }
+        query.minRating?.let { min ->
+            and(if (query.minRatingExcluded) "rating < ?" else "rating >= ?")
+            args.add(LinkMarks.normalizeRating(min).toString())
+        }
+        if (query.includeFlags.isNotEmpty()) {
+            and("flag IN (${query.includeFlags.joinToString(",") { "?" }})")
+            args.addAll(query.includeFlags.map { it.key })
+        }
+        if (query.excludeFlags.isNotEmpty()) {
+            and("flag NOT IN (${query.excludeFlags.joinToString(",") { "?" }})")
+            args.addAll(query.excludeFlags.map { it.key })
+        }
 
         SearchQuery.parse(query.search).toSql()?.let { sql ->
             and("(${sql.where})")
@@ -313,8 +337,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         val sql = buildString {
             append("SELECT * FROM $TABLE")
             if (where.isNotEmpty()) append(" WHERE ").append(where)
-            append(" ORDER BY timestamp ").append(if (query.descending) "DESC" else "ASC")
-            append(", id ").append(if (query.descending) "DESC" else "ASC")
+            append(" ORDER BY ").append(LinkMarks.sortClause(query.sort))
         }
         return readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
             buildList { while (c.moveToNext()) add(c.toLink()) }
@@ -349,6 +372,39 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             "ORDER BY timestamp DESC, id DESC LIMIT ?",
         arrayOf(limit.toString())
     ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
+
+    /**
+     * 주소만으로 썸네일 주소가 정해지는 링크(유튜브) 중 아직 이미지가 없는 것.
+     * 페이지를 열지 않고 `img.youtube.com/vi/{id}/hqdefault.jpg` 로 바로 채울 수 있다.
+     */
+    fun pendingOfflineThumbnails(): List<Link> = readableDatabase.rawQuery(
+        "SELECT * FROM $TABLE WHERE TRIM(image_url) = '' AND (" +
+            "url LIKE '%youtube.com%' OR url LIKE '%youtu.be%' " +
+            "OR resolved_url LIKE '%youtube.com%' OR resolved_url LIKE '%youtu.be%') " +
+            "ORDER BY timestamp DESC, id DESC",
+        null,
+    ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
+
+    /**
+     * 제목이 비었거나 대표 이미지가 없는 링크를 다시 시도할 수 있게 표시를 되돌린다.
+     * `fetched_at`/`image_tried_at` 에 남은 실패 기록이 수동 재시도를 막지 않게 한다.
+     */
+    fun resetUncollected(): Int {
+        val db = writableDatabase
+        val titles = db.update(
+            TABLE,
+            ContentValues().apply { put("fetched_at", 0) },
+            "TRIM(title) = ''",
+            null,
+        )
+        val images = db.update(
+            TABLE,
+            ContentValues().apply { put("image_tried_at", 0) },
+            "TRIM(image_url) = ''",
+            null,
+        )
+        return titles + images
+    }
 
     fun all(): List<Link> = readableDatabase.rawQuery(
         "SELECT * FROM $TABLE ORDER BY timestamp DESC, id DESC", null
@@ -396,6 +452,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                     put("image_url", item.imageUrl.trim().take(1000))
                     put("is_read", 0)
                     put("is_favorite", 0)
+                    put("rating", 0)
+                    put("flag", LinkFlag.NONE.key)
                     put("created_at", now)
                 }
                 val row = db.insertWithOnConflict(TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
@@ -434,6 +492,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             put("image_url", item.imageUrl.trim().take(1000))
             put("is_read", 0)
             put("is_favorite", 0)
+            put("rating", 0)
+            put("flag", LinkFlag.NONE.key)
             put("created_at", now)
         }
         val row = writableDatabase.insertWithOnConflict(TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
@@ -587,7 +647,10 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                     put("source_label", item.sourceLabel)
                     put("tags", item.tags.joinToString(","))
                     put("note", item.note.take(1000))
-                    put("is_favorite", if (item.isFavorite) 1 else 0)
+                    val rating = LinkMarks.ratingForFavorite(item.isFavorite, item.rating)
+                    put("rating", rating)
+                    put("is_favorite", if (rating > 0) 1 else 0)
+                    put("flag", item.flag.key)
                     put("is_read", if (item.isRead) 1 else 0)
                     put("resolved_url", if (item.resolvedUrl.isBlank()) "" else UrlUtils.normalize(item.resolvedUrl))
                     put("description", item.description.take(500))
@@ -623,9 +686,25 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         )
     }
 
-    fun setFavorite(id: String, favorite: Boolean) {
-        val cv = ContentValues().apply { put("is_favorite", if (favorite) 1 else 0) }
+    /** 별점을 저장한다. `is_favorite` 도 함께 맞춰 1.6.0 이하의 즐겨찾기 조회와 어긋나지 않게 한다. */
+    fun setRating(id: String, rating: Int) {
+        val value = LinkMarks.normalizeRating(rating)
+        val cv = ContentValues().apply {
+            put("rating", value)
+            put("is_favorite", if (value > 0) 1 else 0)
+        }
         writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id))
+    }
+
+    /** 4색 깃발을 저장한다. 모르는 값은 '없음'으로. */
+    fun setFlag(id: String, flag: LinkFlag) {
+        val cv = ContentValues().apply { put("flag", flag.key) }
+        writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id))
+    }
+
+    /** 예전 호출 호환: 즐겨찾기 = 별점 5점 / 없음 = 0점. */
+    fun setFavorite(id: String, favorite: Boolean) {
+        setRating(id, if (favorite) LinkMarks.MAX_RATING else 0)
     }
 
     fun setRead(id: String, read: Boolean) {
@@ -729,7 +808,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             sourceLabel = str("source_label"),
             tags = str("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() },
             note = str("note"),
-            isFavorite = flag("is_favorite"),
+            rating = LinkMarks.normalizeRating(getInt(getColumnIndexOrThrow("rating"))),
+            flag = LinkFlag.fromKey(str("flag")),
             isRead = flag("is_read"),
             resolvedUrl = str("resolved_url"),
             description = str("description"),
@@ -743,7 +823,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 7
+        const val DB_VERSION = 8
         private const val TAG = "LinkDatabase"
         const val TABLE = "links"
         const val RULE_TABLE = "classify_rules"

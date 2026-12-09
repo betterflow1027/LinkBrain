@@ -48,23 +48,94 @@ class MetadataResolver(context: Context) {
         .cache(Cache(File(context.cacheDir, "linkdeck-http"), 8L * 1024 * 1024))
         .build()
 
+    private val webBrowser = WebViewResolver(context)
+
     suspend fun resolve(url: String): Metadata? = withContext(Dispatchers.IO) {
         val normalized = UrlUtils.normalize(url)
 
         // 1) oEmbed: 유튜브·X 는 HTML 보다 훨씬 작고 정확하다.
         MetadataHeuristics.oEmbed(normalized)?.let { request ->
             fetchOEmbed(request, normalized)?.let { return@withContext it }
+            // oEmbed 가 빈 본문·미디어만 준 경우: fxtwitter JSON 으로 한 번 더.
+            if (request.kind == MetadataHeuristics.OEmbedKind.X) {
+                fetchFxTwitter(normalized)?.let { return@withContext it }
+            }
         }
 
         // 2) HTML 앞부분만 읽는다. 네이버 블로그는 모바일 주소로 바꿔서.
         val fetchUrl = MetadataHeuristics.fetchUrlFor(normalized)
         val page = fetchHtml(fetchUrl)
-            ?: return@withContext Metadata("", "", fetchUrl, false)
+        val htmlTitle = page?.let { titleOf(it.doc, it.finalUrl, normalized) }.orEmpty()
 
-        val title = titleOf(page.doc, page.finalUrl, normalized)
-        val description = descriptionOf(page.doc)
-        val image = imageOf(page.doc, page.finalUrl, normalized)
-        Metadata(title, description, page.finalUrl, true, imageUrl = image)
+        // 3) 짧은 주소·자바스크립트 전용 페이지는 실제 브라우저로 한 번 더 열어 본다.
+        if (page == null || MetadataHeuristics.needsBrowser(normalized, page.finalUrl, htmlTitle)) {
+            resolveWithBrowser(normalized, page?.let { descriptionOf(it.doc) }.orEmpty())?.let {
+                return@withContext it
+            }
+        }
+
+        if (page == null) return@withContext Metadata("", "", fetchUrl, false)
+        Metadata(
+            title = htmlTitle,
+            description = descriptionOf(page.doc),
+            finalUrl = page.finalUrl,
+            reachable = true,
+            imageUrl = imageOf(page.doc, page.finalUrl, normalized),
+        )
+    }
+
+    /** 오프스크린 WebView 로 최종 주소·제목을 읽는다. 쓸 만한 제목이 없으면 null. */
+    private suspend fun resolveWithBrowser(url: String, fallbackDescription: String): Metadata? {
+        val web = webBrowser.resolve(url) ?: return null
+        val title = web.title.trim()
+        if (title.isEmpty()) return null
+        if (MetadataHeuristics.isPlaceholderTitle(title, web.finalUrl)) return null
+        return Metadata(
+            title = title.take(300),
+            description = web.description.ifBlank { fallbackDescription }.take(500),
+            finalUrl = web.finalUrl,
+            reachable = true,
+            viaOEmbed = false,
+            imageUrl = web.imageUrl.ifBlank {
+                MetadataHeuristics.offlineThumbnail(url, web.finalUrl)
+            },
+        )
+    }
+
+    // ------------------------------------------------------------ X fxtwitter
+
+    /**
+     * publish.twitter.com oEmbed 가 실패했을 때 쓰는 fxtwitter JSON.
+     * 트윗 본문·글쓴이 아이디·사진/영상 썸네일을 돌려준다.
+     */
+    private fun fetchFxTwitter(url: String): Metadata? {
+        val endpoint = MetadataHeuristics.fxTwitterEndpoint(url) ?: return null
+        val request = try {
+            Request.Builder()
+                .url(endpoint)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+        } catch (t: Throwable) {
+            return null
+        }
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body?.string().orEmpty()
+                val data = MetadataHeuristics.parseFxTwitter(body) ?: return null
+                Metadata(
+                    title = data.title,
+                    description = data.description,
+                    finalUrl = url,
+                    reachable = true,
+                    viaOEmbed = true,
+                    imageUrl = data.imageUrl,
+                )
+            }
+        } catch (t: Throwable) {
+            null
+        }
     }
 
     // ------------------------------------------------------------ oEmbed
