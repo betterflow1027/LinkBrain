@@ -135,6 +135,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 db.execSQL(sql)
             }
         }
+        // v10(1.8.2): Threads 링크를 다시 수집하게 한다.
+        // 1.8.1 까지는 threads.com 이 돌려준 `Threads` 껍데기 제목·빈 썸네일이 그대로 남았다.
+        // 실패 표시까지 되돌려 두면, 업데이트 후 앱을 열 때 자동 검토가 본문·썸네일을 채운다.
+        if (oldVersion < 10) {
+            for (sql in SchemaUpgrade.threadsStatements(TABLE)) {
+                db.execSQL(sql)
+            }
+        }
     }
 
     /** `PRAGMA table_info` 로 지금 테이블의 컬럼 이름만 읽는다. */
@@ -971,7 +979,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 9
+        const val DB_VERSION = 10
         private const val TAG = "LinkDatabase"
 
         /** id IN (...) 조회·갱신을 한 번에 넘기는 최대 id 수(SQLite 변수 한도보다 넉넉히 작게). */

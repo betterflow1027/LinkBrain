@@ -1481,6 +1481,9 @@ fun main() {
     // ---------------------------------------------------------------- 1.8.1 전체 검토
     runFullReviewTests()
 
+    // ---------------------------------------------------------------- 1.8.2 Threads
+    runThreadsTests()
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
@@ -1747,5 +1750,190 @@ private fun runFullReviewTests() {
         "완료 문구",
         "전체 검토 완료: 117건 보완 완료 (남은 미수집 8건)",
         FullReview.doneMessage(117, 8),
+    )
+}
+
+// ================================================================ 1.8.2 Threads
+
+/**
+ * Meta 링크 미리보기 크롤러(`facebookexternalhit/1.1`)에게 threads.com 이 돌려주는 head 를
+ * 실제 응답(2026-12-10 확인)에서 옮겨 적은 것. `<title>` 에 글 전체 본문이 여러 줄로 들어 있고,
+ * `og:description` 은 첫 문단만, 본문의 `\n` 은 백슬래시+n 두 글자로 온다.
+ */
+private const val THREADS_HIT_HTML = """<!doctype html><html style="height:100%" lang="en"> <head>  <meta charset="utf-8">
+<title>드디어 Nous Research의 AI 에이전트 Hermes Agent가 베타를 종료하고 정식 1.0 버전을 공개했습니다.
+
+로컬 PC, 원격 서버, 클라우드에서 실행되는 에이전트를 하나의 환경에서 관리하고 그룹 채팅을 통해 협업할 수 있는데요.
+
+원격 에이전트에 데스크톱 접근 권한을 부여하거나 로컬 에이전트를 클라우드로 이전하는 것도 가능합니다.
+
+무료로 설치할 수 있으며, 24시간 작동하는 클라우드 에이전트는 유료로 제공됩니다.</title>
+<meta property="og:title" content="CHOI (&#064;choi.openai) on Threads" />
+<meta property="og:description" content="&#xb4dc;&#xb514;&#xc5b4; Nous Research&#xc758; AI &#xc5d0;&#xc774;&#xc804;&#xd2b8; Hermes Agent&#xac00; &#xbca0;&#xd0c0;&#xb97c; &#xc885;&#xb8cc;&#xd558;&#xace0; &#xc815;&#xc2dd; 1.0 &#xbc84;&#xc804;&#xc744; &#xacf5;&#xac1c;&#xd588;&#xc2b5;&#xb2c8;&#xb2e4;.\n\n" />
+<meta property="og:image" content="https://scontent-sea5-1.xx.fbcdn.net/v/t39.92108-6/932393099_1879333419983131_2936328708227327370_n.jpg?stp=dst-jpg&amp;s=10" />
+  </head> <body></body></html>"""
+
+/** 일반 브라우저 UA 에게 오는 껍데기. 제목만 `Threads` 이고 og 태그가 없다. */
+private const val THREADS_SHELL_HTML = """<html><head><title>Threads</title></head><body></body></html>"""
+
+/** share.google 이 크롤러 UA 에게 직접 보여 주는 Google 공유 카드. 제목 앞에 `Threads - ` 가 붙는다. */
+private const val THREADS_GOOGLE_CARD_HTML = """<html><head><title>Threads - 드디어 Nous Research의 AI 에이전트 Hermes Agent가 베타를 종료하고 정식 1.0...</title>
+<meta content="website" property="og:type">
+<meta content="Google" property="og:site_name">
+<meta content="Threads - 드디어 Nous Research의 AI 에이전트 Hermes Agent가 베타를 종료하고 정식 1.0..." property="og:title">
+<meta content="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRiJK_bCaduZ0_8ejZA6Rlk0AUNBdz6v_Xqqoy6tSIFdQ&amp;s=10" property="og:image">
+</head><body></body></html>"""
+
+private fun runThreadsTests() {
+    // ------------------------------------------------ Threads 호스트 · 글 주소
+    check("Threads 호스트 threads.com", MetadataHeuristics.isThreadsHost("threads.com"))
+    check("Threads 호스트 www.threads.net", MetadataHeuristics.isThreadsHost("www.threads.net"))
+    check("Threads 호스트 아님", !MetadataHeuristics.isThreadsHost("example.com"))
+
+    val post = MetadataHeuristics.threadsPost("https://www.threads.com/@choi.openai/post/Dgtx35VEdhc")
+    eq("Threads 글쓴이", "choi.openai", post?.handle)
+    eq("Threads 글 번호", "Dgtx35VEdhc", post?.id)
+    check(
+        "Threads 글쓴이 없는 주소는 글 아님",
+        MetadataHeuristics.threadsPost("https://www.threads.com/post/Dgtx35VEdhc") == null,
+    )
+    check(
+        "Threads 프로필은 글 아님",
+        MetadataHeuristics.threadsPost("https://www.threads.com/@choi.openai") == null,
+    )
+    check(
+        "다른 사이트는 글 아님",
+        MetadataHeuristics.threadsPost("https://www.instagram.com/p/Dgtx35VEdhc") == null,
+    )
+
+    // ------------------------------------------------ 리다이렉트가 붙인 shem 제거 · 짧은 글 주소
+    val shared = "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc/video-%EB%93%9C%EB%94%94%EC%96%B4-hermes-agent/?shem=dsdf,sharefoc,agadiscoversdl"
+    eq(
+        "shem 추적 파라미터 제거",
+        "https://threads.com/@choi.openai/post/Dgtx35VEdhc/video-%EB%93%9C%EB%94%94%EC%96%B4-hermes-agent",
+        UrlUtils.normalize(shared),
+    )
+    eq(
+        "Threads 글 주소는 짧게",
+        "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc",
+        MetadataHeuristics.threadsCanonicalUrl(
+            "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc/video-%EB%93%9C%EB%94%94%EC%96%B4/?shem=dsdf,sharefoc",
+        ),
+    )
+    eq(
+        "threads.net 도 threads.com 으로",
+        "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc",
+        MetadataHeuristics.threadsCanonicalUrl("https://www.threads.net/@choi.openai/post/Dgtx35VEdhc"),
+    )
+    eq(
+        "프로필 주소는 그대로 두도록 빈 값",
+        "",
+        MetadataHeuristics.threadsCanonicalUrl("https://www.threads.com/@choi.openai"),
+    )
+    check(
+        "꼬리표를 뗀 짧은 주소가 url 을 대신한다",
+        UrlCanonical.replacement(
+            "https://share.google/Yg6DgrBUOQAnccj1k",
+            MetadataHeuristics.threadsCanonicalUrl(
+                "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc/video-%EB%93%9C%EB%94%94%EC%96%B4/?shem=dsdf",
+            ),
+            "드디어 Nous Research의 AI 에이전트 Hermes Agent가 베타를 종료하고 정식 1.0 버전을 공개했습니다.",
+        ) == "https://threads.com/@choi.openai/post/Dgtx35VEdhc",
+    )
+
+    // ------------------------------------------------ 크롤러 UA 로 받은 HTML 해석
+    val hit = MetadataHeuristics.parseThreadsHtml(
+        THREADS_HIT_HTML,
+        "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc",
+    )
+    check("크롤러 응답 해석됨", hit != null)
+    eq(
+        "제목은 첫 문장",
+        "드디어 Nous Research의 AI 에이전트 Hermes Agent가 베타를 종료하고 정식 1.0 버전을 공개했습니다.",
+        hit?.title,
+    )
+    eq("글쓴이", "CHOI (@choi.openai)", hit?.author)
+    check(
+        "설명은 글쓴이 · 본문 전체",
+        hit?.description.orEmpty().startsWith("CHOI (@choi.openai) · 드디어 ") &&
+            hit?.description.orEmpty().contains("24시간 작동하는 클라우드 에이전트는 유료로 제공됩니다."),
+        hit?.description.orEmpty(),
+    )
+    eq(
+        "og:image 엔티티 풀기",
+        "https://scontent-sea5-1.xx.fbcdn.net/v/t39.92108-6/932393099_1879333419983131_2936328708227327370_n.jpg?stp=dst-jpg&s=10",
+        hit?.imageUrl,
+    )
+    check("백슬래시 n 은 공백으로", !hit?.description.orEmpty().contains("\\n"), hit?.description.orEmpty())
+
+    // 껍데기(일반 UA) 만으로는 아무것도 만들지 않는다 — 그 제목을 저장하면 안 된다.
+    check(
+        "껍데기 HTML 은 null",
+        MetadataHeuristics.parseThreadsHtml(THREADS_SHELL_HTML, "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc") == null,
+    )
+    check("빈 HTML 은 null", MetadataHeuristics.parseThreadsHtml("", "https://www.threads.com/x/post/abcd") == null)
+
+    // Google 공유 카드: 앞의 `Threads - ` 를 떼고, og:title(제목)을 글쓴이로 쓰지 않는다.
+    val card = MetadataHeuristics.parseThreadsHtml(
+        THREADS_GOOGLE_CARD_HTML,
+        "https://share.google/?link=https://www.threads.com/@choi.openai/post/Dgtx35VEdhc",
+    )
+    check("공유 카드 해석됨", card != null)
+    check("공유 카드 제목의 꼬리표 제거", card?.title.orEmpty().startsWith("드디어"), card?.title.orEmpty())
+    eq("공유 카드에는 글쓴이 없음", "", card?.author)
+    eq("공유 카드 설명은 본문 그대로", card?.title, card?.description)
+    check("공유 카드 썸네일", card?.imageUrl.orEmpty().contains("encrypted-tbn0.gstatic.com"), card?.imageUrl.orEmpty())
+
+    // 설명만 있는 응답(제목 태그 없음)도 읽는다.
+    val descriptionOnly = MetadataHeuristics.parseThreadsHtml(
+        """<html><head><meta property="og:description" content="짧은 글" /></head></html>""",
+        "https://www.threads.com/@a/post/abcd1234",
+    )
+    eq("설명만 있어도 제목", "짧은 글", descriptionOnly?.title)
+
+    // 아주 긴 글: 첫 문장이 없으면 140자에서 띄어쓰기로 자른다.
+    val longText = (1..40).joinToString(" ") { "단어$it" }
+    val longHtml = """<html><head><title>$longText</title></head></html>"""
+    val longParsed = MetadataHeuristics.parseThreadsHtml(longHtml, "https://www.threads.com/@a/post/abcd1234")
+    check(
+        "긴 글 제목은 140자 이하",
+        longParsed != null && longParsed.title.length <= 141 && longParsed.title.endsWith("…"),
+        longParsed?.title.orEmpty(),
+    )
+
+    // ------------------------------------------------ 기존 Threads 행이 검토 대상에 들어오는지
+    val placeholderThreads = reviewLink(
+        "threads1",
+        url = "https://threads.com/@choi.openai/post/Dgtx35VEdhc",
+        title = "Threads",
+        imageUrl = "",
+        fetchedAt = 5_000L,
+        imageTriedAt = 5_000L,
+    )
+    check("Threads 껍데기 제목은 진짜 제목 아님", !FullReview.hasRealTitle(placeholderThreads))
+    check("Threads 껍데기 제목은 수동 검토 대상", FullReview.needsWork(placeholderThreads, includeFailed = true))
+    check("Threads 썸네일 없음은 남은 미수집", FullReview.isIncomplete(placeholderThreads))
+    check(
+        "수동 WHERE 가 Threads 껍데기 제목을 잡는다",
+        FullReview.whereSql(includeFailed = true).contains("LOWER(TRIM(title)) = 'threads'"),
+    )
+    val fromShareGoogle = reviewLink(
+        "threads2",
+        url = "https://share.google/Yg6DgrBUOQAnccj1k",
+        title = "",
+        imageUrl = "",
+        fetchedAt = 0L,
+    )
+    check("share.google 로 남은 Threads 링크도 검토 대상", FullReview.needsWork(fromShareGoogle, includeFailed = true))
+
+    // ------------------------------------------------ DB v10: 기존 Threads 행 다시 수집
+    val threadsSql = SchemaUpgrade.threadsStatements()
+    check(
+        "DB v10 Threads 행 다시 수집",
+        threadsSql.size == 1 &&
+            threadsSql[0].startsWith("UPDATE links SET fetched_at = 0, image_tried_at = 0") &&
+            threadsSql[0].contains("'threads.com'") && threadsSql[0].contains("'threads.net'") &&
+            threadsSql[0].contains("TRIM(image_url) = ''"),
+        threadsSql.toString(),
     )
 }

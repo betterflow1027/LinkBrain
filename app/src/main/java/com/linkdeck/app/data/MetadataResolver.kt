@@ -21,6 +21,8 @@ import java.util.concurrent.TimeUnit
  *  1) 유튜브·X 는 oEmbed JSON 한 번(수백 바이트)으로 제목을 받는다.
  *  2) 그 밖에는 HTML 을 `</head>` 까지만 읽어 og:title 을 뽑는다(본문 수백 KB 를 받지 않는다).
  *  3) 네이버 블로그 PC 주소는 모바일 주소로 바꿔 읽는다(PC 주소는 제목 없는 껍데기다).
+ *  4) Threads 는 일반 브라우저 UA 로는 "Threads" 껍데기만 오므로, Meta 링크 미리보기
+ *     크롤러(`facebookexternalhit`) UA 로 글 주소를 한 번 더 읽어 본문·글쓴이·og:image 를 받는다(1.8.2).
  * 사이트별 규칙은 [MetadataHeuristics] 에 있어 JVM 테스트로 확인한다.
  */
 class MetadataResolver(context: Context) {
@@ -36,7 +38,7 @@ class MetadataResolver(context: Context) {
         val imageUrl: String = "",
     )
 
-    private class HtmlPage(val finalUrl: String, val doc: Document)
+    private class HtmlPage(val finalUrl: String, val doc: Document, val head: String = "")
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -62,12 +64,26 @@ class MetadataResolver(context: Context) {
             }
         }
 
-        // 2) HTML 앞부분만 읽는다. 네이버 블로그는 모바일 주소로 바꿔서.
+        // 2) Threads 글 주소는 처음부터 Meta 크롤러 UA 로 읽는다.
+        //    일반 UA 로 받으면 280KB 짜리 껍데기 HTML 만 와서 한 번 더 요청해야 한다.
+        MetadataHeuristics.threadsCanonicalUrl(normalized).takeIf { it.isNotBlank() }?.let { threadsUrl ->
+            resolveThreads(threadsUrl)?.let { return@withContext it }
+        }
+
+        // 3) HTML 앞부분만 읽는다. 네이버 블로그는 모바일 주소로 바꿔서.
         val fetchUrl = MetadataHeuristics.fetchUrlFor(normalized)
         val page = fetchHtml(fetchUrl)
+
+        // 3-1) Threads: 일반 UA 로는 <title>Threads</title> 껍데기라 본문·og:image 가 비어 있다.
+        //      share.google 같은 짧은 주소가 threads.com 으로 풀렸으면 크롤러 UA 로 다시 읽는다(1.8.2).
+        val threadsUrl = MetadataHeuristics.threadsCanonicalUrl(page?.finalUrl.orEmpty())
+        if (threadsUrl.isNotBlank()) {
+            resolveThreads(threadsUrl)?.let { return@withContext it }
+        }
+
         val htmlTitle = page?.let { titleOf(it.doc, it.finalUrl, normalized) }.orEmpty()
 
-        // 3) 짧은 주소·자바스크립트 전용 페이지는 실제 브라우저로 한 번 더 열어 본다.
+        // 4) 짧은 주소·자바스크립트 전용 페이지는 실제 브라우저로 한 번 더 열어 본다.
         if (page == null || MetadataHeuristics.needsBrowser(normalized, page.finalUrl, htmlTitle)) {
             resolveWithBrowser(normalized, page?.let { descriptionOf(it.doc) }.orEmpty())?.let {
                 return@withContext it
@@ -81,6 +97,29 @@ class MetadataResolver(context: Context) {
             finalUrl = page.finalUrl,
             reachable = true,
             imageUrl = imageOf(page.doc, page.finalUrl, normalized),
+        )
+    }
+
+    /**
+     * Threads 글을 Meta 의 링크 미리보기 크롤러 UA 로 읽는다(1.8.2).
+     *
+     * `threads.com` 은 일반 브라우저 UA 에게 `<title>Threads</title>` 껍데기와 빈 og 태그를 주지만,
+     * `facebookexternalhit/1.1` 에게는 `<title>` 에 글 전체 본문, `og:title` 에 글쓴이,
+     * `og:image` 에 실제 글 이미지를 담아 준다. Threads 가 자기 글을 링크 미리보기로 보여 줄 때
+     * 쓰는 경로와 같은 것이라 따로 키나 로그인이 필요 없다.
+     *
+     * OkHttp 디스크 캐시가 껍데기 응답을 다시 주지 않도록 이 요청만 네트워크로 강제한다.
+     */
+    private fun resolveThreads(canonicalUrl: String): Metadata? {
+        val page = fetchHtml(canonicalUrl, THREADS_CRAWLER_UA, forceNetwork = true) ?: return null
+        val data = MetadataHeuristics.parseThreadsHtml(page.head, page.finalUrl) ?: return null
+        return Metadata(
+            title = data.title.take(300),
+            description = data.description.take(500),
+            finalUrl = canonicalUrl,
+            reachable = true,
+            viaOEmbed = false,
+            imageUrl = data.imageUrl,
         )
     }
 
@@ -173,11 +212,17 @@ class MetadataResolver(context: Context) {
 
     // ------------------------------------------------------------ HTML
 
-    private fun fetchHtml(url: String): HtmlPage? {
+    private fun fetchHtml(
+        url: String,
+        userAgent: String = USER_AGENT,
+        forceNetwork: Boolean = false,
+    ): HtmlPage? {
         val request = try {
-            Request.Builder()
+            val builder = Request.Builder()
                 .url(url)
-                .header("User-Agent", USER_AGENT)
+                .header("User-Agent", userAgent)
+            if (forceNetwork) builder.cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+            builder
                 .header(
                     "Accept",
                     "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -202,7 +247,8 @@ class MetadataResolver(context: Context) {
                 if (bytes.isEmpty()) return HtmlPage(finalUrl, Document.createShell(finalUrl))
                 // 문자셋은 jsoup 이 <meta charset>·BOM 을 보고 고른다(예전 EUC-KR 블로그 대비).
                 val doc = Jsoup.parse(ByteArrayInputStream(bytes), null, finalUrl)
-                HtmlPage(finalUrl, doc)
+                // Threads head 는 항상 UTF-8 이라 원문 그대로 넘겨도 된다(다른 사이트에서는 쓰지 않음).
+                HtmlPage(finalUrl, doc, String(bytes, Charsets.UTF_8))
             }
         } catch (t: Throwable) {
             null
@@ -296,5 +342,8 @@ class MetadataResolver(context: Context) {
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        /** Meta(페이스북·인스타그램·Threads)의 링크 미리보기 크롤러. Threads 만 이 UA 에게 og 태그를 준다. */
+        private const val THREADS_CRAWLER_UA = "facebookexternalhit/1.1"
     }
 }

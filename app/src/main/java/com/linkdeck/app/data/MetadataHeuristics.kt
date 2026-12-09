@@ -295,6 +295,168 @@ object MetadataHeuristics {
         )
     }
 
+    // ------------------------------------------------------------ Threads (1.8.2)
+
+    /**
+     * Threads 호스트인지.
+     *
+     * `threads.com` 은 일반 브라우저 UA 로 열면 `<title>Threads</title>` 껍데기만 주고
+     * `og:title`·`og:description`·`og:image` 를 비워 둔다. 그래서 [MetadataResolver] 가
+     * Meta 의 링크 미리보기 크롤러(`facebookexternalhit`) UA 로 글 주소를 한 번 더 읽는다.
+     */
+    fun isThreadsHost(host: String): Boolean {
+        val h = host.lowercase().removePrefix("www.")
+        return h == "threads.com" || h == "threads.net" ||
+            h.endsWith(".threads.com") || h.endsWith(".threads.net")
+    }
+
+    /** Threads 글 주소에서 글쓴이(@ 없이)와 글 번호. */
+    data class ThreadsPost(val handle: String, val id: String)
+
+    /** 글 주소가 아닌 Threads 주소(프로필·검색·태그)는 null. */
+    fun threadsPost(url: String): ThreadsPost? {
+        if (!isThreadsHost(UrlUtils.domainOf(url))) return null
+        val rest = url.substringAfter("://", "").substringBefore('?').substringBefore('#')
+        val segments = rest.substringAfter('/', "").split('/').filter { it.isNotBlank() }
+        val index = segments.indexOfFirst { it.equals("post", ignoreCase = true) }
+        if (index <= 0) return null
+        val id = segments.getOrNull(index + 1).orEmpty()
+        if (!id.matches(THREADS_ID_RE)) return null
+        val handle = segments.take(index)
+            .firstOrNull { it.startsWith("@") && it.length > 1 }
+            ?.removePrefix("@")
+            .orEmpty()
+        if (handle.isEmpty()) return null
+        return ThreadsPost(handle, id)
+    }
+
+    /**
+     * 따로 저장할 짧은 글 주소 `https://www.threads.com/@글쓴이/post/글번호`.
+     *
+     * Threads 는 주소 뒤의 제목 조각(`/드디어-nous-…`)을 붙이지 않아도 같은 글을 연다.
+     * 꼬리표를 떼고 짧은 주소로 맞추면 같은 글을 두 번 공유해도 한 줄로 합쳐진다.
+     * 글 주소가 아니면 빈 문자열.
+     */
+    fun threadsCanonicalUrl(url: String): String {
+        val post = threadsPost(url) ?: return ""
+        return "https://www.threads.com/@${post.handle}/post/${post.id}"
+    }
+
+    /** Threads HTML 에서 뽑은 값. [author] 는 `CHOI (@choi.openai)` 같은 글쓴이 표기. */
+    data class ThreadsData(
+        val title: String,
+        val description: String,
+        val imageUrl: String,
+        val author: String = "",
+    )
+
+    /**
+     * Meta 크롤러 UA 로 받은 Threads HTML 의 head 에서 글 본문·글쓴이·대표 이미지를 뽑는다.
+     *
+     * - `<title>` 에 글 전체 본문이 들어 있고(여러 줄), `og:description` 은 첫 문단만 오기도 한다.
+     *   둘 중 **긴 쪽**을 본문으로 삼는다.
+     * - `og:title` 은 `CHOI (@choi.openai) on Threads` 모양이라 뒤의 `on Threads` 를 떼어 글쓴이로 쓴다.
+     * - 카드 한 줄에 맞게 제목은 첫 문장(없으면 140자)까지만 쓰고, 본문 전체는 설명에 남긴다.
+     *
+     * 본문도 이미지도 없으면(껍데기 HTML) null.
+     */
+    fun parseThreadsHtml(html: String, baseUrl: String): ThreadsData? {
+        if (html.isBlank()) return null
+        val pageTitle = elementText(html, "title")
+        val ogTitle = metaContent(html, "og:title").orEmpty()
+        val ogDescription = metaContent(html, "og:description").orEmpty()
+        val image = pickImageUrl(
+            listOf(
+                metaContent(html, "og:image:secure_url"),
+                metaContent(html, "og:image"),
+                metaContent(html, "twitter:image"),
+            ),
+            baseUrl,
+        )
+        val author = threadsAuthor(ogTitle)
+        val titleText = threadsPostText(pageTitle, baseUrl)
+        val bodyText = threadsPostText(ogDescription, baseUrl)
+        val text = if (bodyText.length > titleText.length) bodyText else titleText
+        // Google 공유 카드는 og:title 에도 글쓴이가 아니라 글 제목을 넣는다. 그럴 땐 글쓴이 없음.
+        val name = if (author.equals(text, ignoreCase = true) ||
+            author.lowercase().startsWith("threads")
+        ) "" else author
+        if (text.isBlank() && image.isBlank()) return null
+        val cardTitle = threadsCardTitle(text).ifBlank { name }
+        if (cardTitle.isBlank()) return null
+        val description = if (name.isNotBlank() && text.isNotBlank()) "$name · $text" else text
+        return ThreadsData(
+            title = cardTitle.take(300),
+            description = description.take(500),
+            imageUrl = image,
+            author = name,
+        )
+    }
+
+    /** `CHOI (@choi.openai) on Threads` → `CHOI (@choi.openai)`. */
+    private fun threadsAuthor(ogTitle: String): String {
+        if (ogTitle.isBlank()) return ""
+        var value = tidy(CaptionText.decodeEntities(ogTitle))
+        value = value.replace(Regex("""\s+on\s+Threads$""", RegexOption.IGNORE_CASE), "")
+        value = value.replace(Regex("""\s*[|·\-–—]\s*Threads$""", RegexOption.IGNORE_CASE), "")
+        value = value.trim()
+        if (value.isEmpty() || isPlaceholderTitle(value, "https://threads.com")) return ""
+        return value.take(120)
+    }
+
+    /**
+     * Threads 가 제목·설명 자리에 넣는 본문 글을 카드에 쓸 수 있게 다듬는다.
+     *
+     * - `&#xb4dc;` 같은 숫자 엔티티와, 글자 그대로 들어오는 `\n`(백슬래시+n)을 공백으로 푼다.
+     * - Google 공유 카드가 붙이는 `Threads - ` 꼬리표를 뗀다.
+     * - 껍데기(`Threads`)면 빈 값.
+     */
+    private fun threadsPostText(raw: String, baseUrl: String): String {
+        if (raw.isBlank()) return ""
+        var text = CaptionText.decodeEntities(raw)
+        text = text.replace("\\n", " ")
+        text = tidy(text)
+        text = text.replace(Regex("""^Threads\s*[-–—:]\s+""", RegexOption.IGNORE_CASE), "")
+        text = tidy(text)
+        if (text.isEmpty() || isPlaceholderTitle(text, baseUrl)) return ""
+        return text
+    }
+
+    /** 카드 한 줄 제목: 첫 문장(20자 뒤의 마침표)까지, 없으면 140자에서 띄어쓰기로 자른다. */
+    private fun threadsCardTitle(text: String): String {
+        val t = text.trim()
+        if (t.isEmpty()) return ""
+        if (t.length <= THREADS_TITLE_MAX) return t
+        val head = t.take(THREADS_TITLE_MAX)
+        val stop = head.indices.firstOrNull { i ->
+            val c = head[i]
+            when {
+                c == '。' || c == '!' || c == '?' || c == '…' -> true
+                // `1.0` 처럼 숫자 사이의 점은 문장 끝이 아니다.
+                c == '.' -> !(head.getOrNull(i - 1)?.isDigit() == true && head.getOrNull(i + 1)?.isDigit() == true)
+                else -> false
+            }
+        } ?: -1
+        if (stop >= THREADS_TITLE_SENTENCE_MIN) return t.take(stop + 1)
+        val space = head.lastIndexOf(' ')
+        if (space >= THREADS_TITLE_MIN) return head.take(space).trimEnd() + "…"
+        return head.trimEnd() + "…"
+    }
+
+    /** `<title>…</title>` 안의 글. 태그가 섞여 있으면 떼어 낸다. */
+    private fun elementText(html: String, tag: String): String {
+        val match = Regex(
+            "<$tag\\b[^>]*>(.*?)</$tag\\s*>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        ).find(html) ?: return ""
+        return match.groupValues[1].replace(Regex("<[^>]+>"), " ")
+    }
+
+    private val THREADS_ID_RE = Regex("^[A-Za-z0-9_-]{4,40}$")
+    private const val THREADS_TITLE_MAX = 140
+    private const val THREADS_TITLE_MIN = 40
+    private const val THREADS_TITLE_SENTENCE_MIN = 20
+
     // ------------------------------------------------------------ 네트워크 없는 썸네일
 
     /**

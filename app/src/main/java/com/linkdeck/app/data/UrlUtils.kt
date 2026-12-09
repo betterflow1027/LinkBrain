@@ -22,6 +22,8 @@ object UrlUtils {
         "si", "igsh", "igshid", "mibextid", "fbclid", "gclid", "gclsrc", "dclid", "msclkid",
         "yclid", "twclid", "ttclid", "wbraid", "gbraid", "rdt_cid", "share_id", "shareid",
         "spm", "scm",
+        // Threads·인스타그램 공유 흔적 (`share.google` → threads.com 리다이렉트가 붙이는 shem 등)
+        "shem", "xmt",
         // 유입 경로 표시
         "ref", "ref_src", "ref_url", "referrer", "referer", "medium", "campaign",
         "trk", "trk_info", "trkinfo", "isfromsearchaddview", "recommendtrackingcode",

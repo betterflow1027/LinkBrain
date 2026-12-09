@@ -8,6 +8,8 @@
 - 유튜브 **재생목록**을 연결해 두면 로그인·API 키 없이 RSS 로 새 영상을 주기적으로 받아 보관함에 넣습니다(1.6.0).
 - **1.7.0**: 즐겨찾기(★ on/off)를 **별점 1~5 + 4색 깃발**로 바꾸고, 유튜브 썸네일 즉시 채우기·`share.google`/`search.app` 브라우저 재시도·X 본문(fxtwitter) 대체 수집을 넣었습니다.
 - **1.8.0**: 탭 아래에 **접히는 빠른 필터 카드**(별점·깃발·카테고리·도메인)와 **`유튜브` 탭**(재생목록별 모아 보기)을 넣었습니다. 카드를 누르면 다른 앱으로 나가지 않고 **앱 안 브라우저**(뒤로·앞으로·새로고침·외부 앱으로 열기)에서 열립니다. `share.google`·`t.co`·`bit.ly` 같은 짧은 주소는 풀린 **진짜 주소로 `url` 자체를 바꾸고**, 같은 주소가 이미 있으면 두 줄을 하나로 합칩니다(로그인·동의·차단 화면에서 끝난 리다이렉트는 원래 주소 유지).
+- **1.8.1**: `⋮` → **미수집 제목·썸네일 채우기** 가 40건에서 멈추지 않고 보관함 전체를 끝까지 검토합니다(진행 배너·`중단`, 무한 반복 없음).
+- **1.8.2**: **Threads**(`threads.com`·`threads.net`, `share.google`로 받은 링크 포함)의 글 본문·글쓴이·썸네일을 채웁니다. Threads 는 일반 브라우저에게 `Threads` 껍데기만 주므로, Meta 의 링크 미리보기 크롤러(`facebookexternalhit/1.1`)로 글 주소를 한 번 더 읽습니다(키·로그인 없음). 글 주소는 `threads.com/@글쓴이/post/글번호` 로 짧게 맞추고 `shem` 추적 꼬리표를 뗍니다.
 - 앱 안에서 새 버전을 확인하고 내려받아 바로 설치할 수 있습니다.
 
 ## 화면과 기능
@@ -146,6 +148,7 @@
 - **DB v7**: `links.image_url TEXT NOT NULL DEFAULT ''` + `links.image_tried_at INTEGER NOT NULL DEFAULT 0`. `PRAGMA table_info(links)` 로 컬럼을 확인한 뒤 없는 것만 `ALTER TABLE` 하므로 두 번 실행해도 안전합니다(`data/SchemaUpgrade.kt` 로 JVM 테스트). `image_tried_at` 은 og:image 가 없던 링크를 앱을 열 때마다 다시 묻지 않게 하는 표시입니다.
 - **DB v8(1.7.0)**: `links.rating INTEGER NOT NULL DEFAULT 0` + `links.flag TEXT NOT NULL DEFAULT 'none'` 를 더하고, `is_favorite = 1` 인 행을 `rating = 5` 로 옮깁니다(이미 별점이 있는 행은 그대로). `is_favorite` 컬럼은 남겨 두고 별점을 저장할 때 0점 여부로 함께 맞춥니다. 컬럼이 이미 있으면 `ALTER` 는 건너뜁니다.
 - **DB v9(1.8.0)**: `links.playlist_id TEXT NOT NULL DEFAULT ''` + `idx_links_playlist` 를 더합니다. 유튜브 탭의 재생목록별 보기가 이 컬럼으로 걸러지고(`playlist_id = ?`), 재생목록 동기화가 이미 저장된 영상을 다시 만나면 비어 있는 `playlist_id` 만 채웁니다. 같은 업그레이드에서 `domain` 이 짧은 주소(`share.google`·`t.co`·`bit.ly`… )인 링크는 `fetched_at = 0` 으로 되돌려 다음 수집에서 진짜 주소로 바꿉니다. JSON 백업(`version 4`)에도 `playlistId` 가 실리며, 예전 백업은 빈 값으로 읽힙니다.
+- **DB v10(1.8.2)**: 스키마는 그대로고, `domain` 이 `threads.com`·`threads.net` 이면서 제목이 껍데기(`Threads`)거나 썸네일이 빈 링크의 `fetched_at`·`image_tried_at` 을 0 으로 되돌립니다. 1.8.1 이 저장해 둔 `Threads` 제목이 업데이트 후 첫 실행의 자동 검토에서 본문·글쓴이·썸네일로 바뀝니다.
 - **짧은 주소 교체(1.8.0)**: 제목을 수집할 때 리다이렉트가 진짜 목적지로 풀렸으면 `url` 자체를 정리된 목적지로 바꿉니다(`data/UrlCanonical.kt`). `share.google`·`search.app`·`t.co`·`bit.ly`·`tinyurl.com`·`naver.me`·`han.gl`·`vo.la`·`me2.do`·`goo.gl`·`l.instagram.com`·`l.facebook.com` 등이 대상이고, 목적지가 `accounts.google.com`·`nid.naver.com`·`/sorry/`·`/consent` 같은 **로그인·동의·차단 벽**이거나 제목이 “Before you continue”·“Just a moment” 면 원래 주소를 그대로 둡니다. 바꿀 주소가 이미 보관함에 있으면 두 행을 합치고(높은 별점·깃발·읽음 OR·비어 있지 않은 제목/썸네일/요약/메모·태그 합집합·먼저 저장한 시각) 짧은 주소 행을 지웁니다.
 - **기존 링크 채우기**: 앱을 열 때마다 이미지가 빈 링크 12개까지 조용히 받아 채웁니다(제목·분류는 건드리지 않음). 한 번 찾아봤는데 없던 링크는 `image_tried_at` 을 남겨 다시 묻지 않습니다. 원할 때는 `⋮ → 정보 다시 가져오기`.
 - **필터**: `FilterChip` 테두리를 걷어내고 밑줄 탭 + `필터 N` 알약 + 태그 구름 시트로 바꿨습니다. 카테고리도 도메인처럼 포함/제외할 수 있습니다(`category IN/NOT IN`).
@@ -245,6 +248,7 @@ Room·KSP·KAPT·Hilt 는 쓰지 않았습니다. 의존성은 AndroidX(Compose,
 - **유튜브 썸네일**: 앱을 열 때 주소만으로 `img.youtube.com/vi/{id}/hqdefault.jpg` 를 바로 채웁니다(네트워크 없음).
 - **share.google · search.app**: OkHttp 가 403·자바스크립트 리다이렉트로 막히면 화면에 보이지 않는 **WebView** 로 한 번 더 열어 최종 주소·제목·og 값을 읽고, 최종 도메인 기준으로 다시 분류합니다(최대 8초).
 - **X(트위터)**: `publish.twitter.com/oembed` 가 빈 본문을 주면 `api.fxtwitter.com/{아이디}/status/{번호}` JSON 으로 트윗 본문·글쓴이·사진/영상 썸네일을 받아 `@아이디: 본문` 으로 저장합니다.
+- **Threads(1.8.2)**: `threads.com`·`threads.net` 은 일반 브라우저 UA 에게 `<title>Threads</title>` 와 빈 og 태그만 줍니다(자바스크립트로 그리는 껍데기). Meta 가 링크 미리보기를 만들 때 쓰는 `facebookexternalhit/1.1` UA 로 글 주소를 읽으면 `<title>` 에 글 전체 본문, `og:title` 에 `CHOI (@choi.openai) on Threads`, `og:image` 에 실제 글 이미지가 옵니다. LinkDeck 은 이 값으로 **카드 제목은 첫 문장**, **설명은 `글쓴이 · 본문 전체`**, **썸네일은 og:image** 를 채우고, 주소는 `threads.com/@글쓴이/post/글번호` 로 줄여 `shem` 같은 공유 꼬리표를 뗍니다. `share.google` 링크는 리다이렉트가 threads 로 풀린 뒤 같은 방식으로 한 번 더 읽습니다.
 - ⋮ 메뉴 → **미수집 제목·썸네일 채우기**: `fetched_at`·`image_tried_at` 에 남은 실패 기록을 모두 지우고 **보관함 전체**를 다시 확인합니다(1.8.1). 40건 묶음으로 나눠 끝까지 돌고, 10건마다 목록을 새로 고쳐 제목·썸네일이 바로 보입니다. 풀리지 않는 링크는 그 회차에 실패 표시를 남겨 다음 자동 검토에서 빠지고, 이 메뉴를 다시 누를 때만 재시도합니다.
 
 ## 빌드
@@ -259,21 +263,22 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 
 릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
-현재 버전: `versionName 1.8.1`, `versionCode 12`.
+현재 버전: `versionName 1.8.2`, `versionCode 13`.
 
 ## 테스트
 
 ```bash
-./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7/v8·별점·깃발·검색 연산자·fxtwitter·재생목록 RSS·전체 검토(후보 고르기·묶음·무한 반복 없음)
+./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7/v8/v10·별점·깃발·검색 연산자·fxtwitter·재생목록 RSS·전체 검토(후보 고르기·묶음·무한 반복 없음)·Threads(글 주소·shem 제거·크롤러 head 해석)
 ```
 
 안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`PlaylistRss.kt`·`UrlUtils.kt`·`Link.kt`·`LinkMarks.kt`·`SearchQuery.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`BackupFormat.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 531개 검사가 통과합니다.
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 565개 검사가 통과합니다.
 
 ## 알려진 한계
 
 - 1.7.0 의 WebView 재시도는 `share.google`·`search.app` 과 자바스크립트 전용 페이지(X·인스타그램 등)에만 쓰입니다. 로그인·앱 열기(`intent://`)로 끝나는 링크는 브라우저에서도 최종 주소를 못 얻어 원래 주소가 남을 수 있습니다(8초 제한). 오프스크린 WebView 한 개를 잠시 만들기 때문에 아주 느린 폰에서는 그동안 메타데이터 수집이 조금 느려질 수 있습니다.
 - X 본문 대체는 `api.fxtwitter.com`(공개 서드파티 API)에 의존합니다. 이 서비스가 막히면 oEmbed/HTML 결과만 남습니다. 트윗 본문이 곧 링크 제목이 되므로 긴 글은 280자에서 잘립니다.
+- Threads 본문·썸네일은 Threads 가 `facebookexternalhit/1.1`(Meta 의 링크 미리보기 크롤러)에게 주는 og 태그에 의존합니다. Threads 가 이 경로를 막거나 og 태그를 빼면 껍데기 제목(`Threads`)만 남고, 그때는 `⋮ → 미수집 제목·썸네일 채우기` 로 다시 시도합니다. 글 번호 조각(`/video-…`)을 떼고 짧은 주소로 저장하므로 같은 글을 다른 조각으로 공유해도 한 줄로 합쳐집니다.
 - 유튜브 썸네일은 `hqdefault.jpg` 고정이라 영상이 아주 오래됐거나 비공개로 바뀌면 회색 기본 이미지가 보일 수 있습니다.
 - 별점·깃발은 링크마다 하나씩만 붙습니다. 깃발을 색깔별로 여러 개 동시에 쓰지는 않습니다.
 

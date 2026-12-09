@@ -94,4 +94,26 @@ object SchemaUpgrade {
         val hosts = UrlCanonical.SHORTENER_HOSTS.joinToString(",") { "'$it'" }
         return listOf("UPDATE $table SET fetched_at = 0 WHERE domain IN ($hosts)")
     }
+
+    /**
+     * DB v10(1.8.2): Threads 링크를 다시 수집하게 한다.
+     *
+     * 1.8.1 까지는 `threads.com` 이 일반 브라우저 UA 에게 돌려준 `<title>Threads</title>` 껍데기와
+     * 빈 썸네일이 그대로 저장됐다. 이 행들의 `fetched_at`·`image_tried_at` 을 0 으로 되돌리면
+     * 업데이트 후 앱을 열 때 자동 검토가 도로 잡아 본문·글쓴이·og:image 를 채운다.
+     * (도메인이 이미 threads 로 풀린 행만 건드린다. `share.google` 로 남은 행은 v9 이 이미 되돌렸다.)
+     */
+    fun threadsStatements(table: String = LINKS_TABLE): List<String> {
+        val hosts = THREADS_HOSTS.joinToString(",") { "'$it'" }
+        return listOf(
+            "UPDATE $table SET fetched_at = 0, image_tried_at = 0 " +
+                "WHERE domain IN ($hosts) " +
+                "AND (TRIM(image_url) = '' OR LOWER(TRIM(title)) = 'threads')"
+        )
+    }
+
+    /** Threads 도메인 표기(www. 는 [UrlUtils.domainOf] 가 떼지만 예전 행을 위해 함께 둔다). */
+    val THREADS_HOSTS: List<String> = listOf(
+        "threads.com", "www.threads.com", "threads.net", "www.threads.net",
+    )
 }
