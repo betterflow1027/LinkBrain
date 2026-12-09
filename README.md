@@ -108,6 +108,15 @@
 - `res/xml/backup_rules.xml`·`res/xml/data_extraction_rules.xml` 에서 `linkdeck_secure_prefs.xml` 을 `exclude` — 클라우드 백업·기기 이전으로 나가지 않습니다. `exportJson` 에도 키·AI 설정을 넣지 않습니다.
 - Gemini 도 URL 쿼리(`?key=`) 대신 **헤더**로 키를 보내고, 오류/예외 문구는 `AiSecrets.sanitize` 로 키 문자열과 `?key=`·`Bearer` 값을 지웁니다.
 
+## 제목·주소 수집 (1.4.0)
+
+- **진짜 주소만 저장**: `UrlUtils.normalize()` 가 `utm_*`·`pk_*`·`mtm_*`·`si`·`igsh`·`mibextid`·`fbclid`·`gclid`·`ref`·`n_media`·`sxsrf`·`ved` 같은 공유·추적 파라미터를 떼고, `#해시` 를 버리고, `www.`·`m.`(네이버 블로그·유튜브·트위터)를 떼어 같은 글이 같은 주소가 되게 합니다. 글 내용을 바꾸는 `q`·`v`·`list`·`id`·`no`·`page`·`logNo` 등은 그대로 둡니다(모르는 파라미터도 지우지 않습니다).
+- **대화 글을 제목으로 쓰지 않음**: 카카오톡 `.txt`(대화 내보내기 형식)에서 가져온 링크는 채팅 본문을 제목으로 저장하지 않고 비워 둡니다. 공유할 때 딸려 오는 대화 본문·사이트 이름(`YouTube`, `네이버 블로그`)도 `sanitizeSharedTitle` 이 걸러 냅니다.
+- **제목 덮어쓰기 규칙**: 웹에서 한 번도 받지 않은 링크(`fetched_at = 0`)이거나, 저장된 제목이 껍데기·주소·대화 글이면 웹에서 받은 진짜 제목으로 바꿉니다. 이미 웹에서 받아 둔 제목은 건드리지 않습니다.
+- **빠르게**: 유튜브는 `youtube.com/oembed` JSON, X 는 `publish.twitter.com/oembed` 로 제목을 먼저 받고, HTML 은 `</head>` 까지만(최대 192KB) 읽습니다. 타임아웃은 연결 5초·읽기 7초·전체 12초. 제목 없는 링크는 **6개씩 동시에** 받습니다(예전엔 1건마다 350ms 대기).
+- **정확하게**: 네이버 블로그 PC 주소는 제목 없는 껍데기라 `m.blog.naver.com` 으로 바꿔 읽고, X 는 문서 제목에서 트윗 본문을 뽑습니다. `Just a moment...`·`Access denied`·`로그인`·`YouTube` 같은 껍데기 제목은 진짜 제목으로 치지 않습니다.
+- **DB v5**: 예전에 대화 글·껍데기 이름이 제목으로 들어간 링크는 `fetched_at` 을 되돌려 다음에 앱을 열 때 제목을 다시 받습니다.
+
 ## 업데이트
 
 `data/UpdateManager.kt`
@@ -137,7 +146,8 @@ app/src/main/java/com/linkdeck/app/
 │   ├── MiniJson.kt              # 의존성 없는 JSON 파서
 │   ├── SecureKeyStore.kt        # Android Keystore AES/GCM 로 API 키 암호화 저장
 │   ├── SearchQuery.kt           # 검색 연산자 → SQL 변환
-│   ├── UrlUtils.kt              # URL 정규화·도메인·출처 분류
+│   ├── UrlUtils.kt              # URL 정규화(공유·추적 파라미터 제거)·도메인·출처 분류 (순수 로직, JVM 테스트)
+│   ├── MetadataHeuristics.kt    # oEmbed 주소·네이버 모바일 변환·껍데기 제목 판정·head 잘라 읽기 (순수 로직, JVM 테스트)
 │   ├── MetadataResolver.kt      # OkHttp + Jsoup 로 리다이렉트/title/og 파싱
 │   ├── SearchHistory.kt         # 최근 검색 5개
 │   └── UpdateManager.kt         # GitHub 릴리스 확인·다운로드·설치
@@ -168,16 +178,16 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 
 릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
-현재 버전: `versionName 1.3.0`, `versionCode 5`.
+현재 버전: `versionName 1.4.0`, `versionCode 6`.
 
 ## 테스트
 
 ```bash
-./tests/run-tests.sh         # 유튜브 URL/자막(XML·JSON3)·프롬프트·JSON 백업 해석
+./tests/run-tests.sh         # URL 정규화·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업
 ```
 
-안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`BackupJson.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 68개 검사가 통과합니다.
+안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`UrlUtils.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt` 와 `tests/Harness.kt` 만
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 133개 검사가 통과합니다.
 
 ## 알려진 한계
 
@@ -185,5 +195,6 @@ JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 68개 검�
 - 1.0.0 에서는 첫 실행 때 앱에 들어 있던 시드 데이터가 보관함을 채웠습니다. 1.1.0 은 보관함을 비우고 새 스키마로 시작합니다(업그레이드 시 이전 보관함은 초기화됩니다).
 - 1.0.0~1.1.0 초기 배포는 디버그 키로 서명했습니다. 1.1.0 릴리스 APK 부터는 전용 릴리스 키로 서명하므로, 디버그 키로 설치한 앱 위에는 덮어쓰기 업데이트가 되지 않습니다(한 번 삭제 후 재설치 필요).
 - 1.1.1 은 카카오톡에서 `.txt` 파일을 공유했을 때 LinkDeck 이 공유 목록에 뜨지 않던 문제를 고쳤습니다. `ACTION_SEND`/`SEND_MULTIPLE` 에 `*/*` 필터를, '다른 앱으로 열기'용 `ACTION_VIEW`(content://·file://, `text/*`) 필터를 추가했습니다.
+- 1.4.0 은 제목·주소 수집을 고쳤습니다. 유튜브·X 는 oEmbed, 네이버 블로그는 모바일 주소로 제목을 받고 HTML 은 `</head>` 까지만 읽으며 6개씩 동시에 받습니다. 그래도 로그인·봇 차단 페이지는 제목이 비어 있을 수 있고, oEmbed 가 막히면 HTML 제목으로 대체합니다. 제목을 한 번 받은 링크는 다시 받지 않으므로, 제목이 잘못 들어간 예전 링크 중 위 DB v5 규칙에 걸리지 않는 것은 그대로 남을 수 있습니다.
 - 1.3.0 은 초슬림 컴팩트 UI, 폴더블 2분할 레이아웃, 유튜브 핵심 요약, 내보내기/백업(JSON·TXT·Markdown)과 JSON 복원을 넣었습니다. 유튜브 요약은 자막을 유튜브에서 직접 받아 오므로 영상 공개 상태·자막 유무에 따라 실패할 수 있고, 자막 없는 영상은 Gemini 키가 있어야 영상 자체를 분석합니다. AI 요약은 링크 제목·주소(또는 자막)가 사용자가 고른 제공자에게 전송됩니다.
 - 1.2.0 은 내 AI API 키로 하는 자동 분류(카테고리·태그·한 줄 요약)를 넣었습니다. AI 를 쓰면 링크 제목·주소가 사용자가 고른 제공자(Gemini/OpenAI/Claude)에게 HTTPS 로 전송되고, 제공자의 요금·데이터 정책이 적용됩니다. 키가 없으면 기존 온디바이스 분류만 동작합니다. 모델명은 제공자 사정으로 폐기될 수 있어 설정에서 바꿀 수 있습니다.

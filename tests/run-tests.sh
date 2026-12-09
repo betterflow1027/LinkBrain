@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# 유튜브 요약 순수 로직 JVM 테스트 하네스.
+# 순수 로직 JVM 테스트 하네스.
 #
 # 안드로이드에 의존하지 않는 파일만 Kotlin 컴파일러(2.0.20, Gradle 캐시)로 컴파일해 실행한다.
 #   app/src/main/java/com/linkdeck/app/data/MiniJson.kt
 #   app/src/main/java/com/linkdeck/app/data/YouTubeParsing.kt
+#   app/src/main/java/com/linkdeck/app/data/UrlUtils.kt
+#   app/src/main/java/com/linkdeck/app/data/MetadataHeuristics.kt
+#   app/src/main/java/com/linkdeck/app/data/TxtParser.kt
+#   app/src/main/java/com/linkdeck/app/data/BackupJson.kt
 #   tests/Harness.kt
 #
 # 사용법: ./tests/run-tests.sh
@@ -37,6 +41,9 @@ mkdir -p "$OUT"
   -d "$OUT" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/MiniJson.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/YouTubeParsing.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/UrlUtils.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/MetadataHeuristics.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/TxtParser.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/BackupJson.kt" \
   "$ROOT/tests/Harness.kt"
 

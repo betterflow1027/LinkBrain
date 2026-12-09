@@ -80,7 +80,10 @@ object TxtParser {
             val rawUrls = URL_RE.findAll(body).map { it.value }.toList()
             if (rawUrls.isEmpty()) continue
             urlCount += rawUrls.size
-            val title = cleanTitle(body)
+            // 대화 내보내기(.txt)에서 URL 옆에 있는 건 채팅 본문이다. 그걸 제목으로 저장하면
+            // 카드에 대화 글이 남고, 나중에 진짜 페이지 제목을 받아도 덮어쓰지 못한다.
+            // 그래서 대화 형식에서는 제목을 비워 두고 [MetadataResolver] 가 웹에서 받게 한다.
+            val title = if (conversation) "" else cleanTitle(body)
             val label = SOURCE_LABEL_RE.find(body)?.groupValues?.get(1)
                 ?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
             for (rawUrl in rawUrls) {

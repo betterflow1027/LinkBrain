@@ -79,6 +79,24 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE $TABLE ADD COLUMN summary_kind TEXT NOT NULL DEFAULT ''")
         }
+        // v5(1.4.0): 예전에 채팅 본문·껍데기 사이트 이름이 제목으로 들어간 링크는
+        // fetched_at 을 되돌려 다음에 앱을 열 때 웹에서 진짜 제목을 다시 받게 한다.
+        if (oldVersion < 5) {
+            db.execSQL(
+                """
+                UPDATE $TABLE SET fetched_at = 0
+                WHERE fetched_at <> 0 AND (
+                    title LIKE '%http%'
+                    OR title LIKE '%카카오톡%' OR title LIKE '%KakaoTalk%'
+                    OR LOWER(TRIM(title)) IN (
+                        'youtube','x','twitter','instagram','threads',
+                        '네이버 블로그','naver blog','로그인','login','sign in'
+                    )
+                    OR LENGTH(title) > 120
+                )
+                """.trimIndent()
+            )
+        }
     }
 
     // ---------------------------------------------------------------- 조회
@@ -284,10 +302,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
     /**
      * 메타데이터 수집 결과를 반영한다. 단축 링크가 최종 주소로 풀리면 도메인도 최종 도메인으로 바꾸고,
      * 그 기준으로 다시 분류한 카테고리/태그를 함께 저장한다.
+     *
+     * [overwriteTitle] 은 대화 글·껍데기 제목을 웹에서 받은 진짜 제목으로 바꿀 때만 true 다.
+     * 이미 웹에서 받아 둔 제목은 그대로 둔다.
      */
     fun applyMetadata(
         id: String,
         title: String,
+        overwriteTitle: Boolean,
         description: String,
         resolvedUrl: String,
         finalDomain: String,
@@ -296,13 +318,17 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
     ) {
         val current = findById(id) ?: return
         val updates = ContentValues()
-        if (current.title.isBlank() && title.isNotBlank()) {
-            updates.put("title", title.take(300))
+        val cleanTitle = title.trim().take(300)
+        if (cleanTitle.isNotBlank() && cleanTitle != current.title &&
+            (overwriteTitle || current.title.isBlank())
+        ) {
+            updates.put("title", cleanTitle)
         }
-        if (current.description.isBlank() && description.isNotBlank()) {
-            updates.put("description", description.take(500))
+        val cleanDescription = description.trim().take(500)
+        if (current.description.isBlank() && cleanDescription.isNotBlank()) {
+            updates.put("description", cleanDescription)
         }
-        if (resolvedUrl.isNotBlank() && resolvedUrl != current.url) {
+        if (resolvedUrl.isNotBlank() && resolvedUrl != current.url && resolvedUrl != current.resolvedUrl) {
             updates.put("resolved_url", resolvedUrl)
         }
         if (finalDomain.isNotBlank() && finalDomain != current.domain) {
@@ -311,7 +337,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         if (category.isNotBlank() && category != current.category) {
             updates.put("category", category)
         }
-        if (tags.isNotEmpty()) {
+        if (tags.isNotEmpty() && tags != current.tags) {
             updates.put("tags", tags.joinToString(","))
         }
         updates.put("fetched_at", System.currentTimeMillis())
@@ -549,7 +575,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 4
+        const val DB_VERSION = 5
         const val TABLE = "links"
         const val RULE_TABLE = "classify_rules"
     }

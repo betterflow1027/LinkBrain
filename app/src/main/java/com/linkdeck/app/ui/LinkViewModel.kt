@@ -26,6 +26,9 @@ import com.linkdeck.app.data.UpdateManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -35,7 +38,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 data class AutoFetchProgress(val done: Int, val total: Int)
 
@@ -733,31 +739,53 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 제목이 비어 있는 링크를 조금씩 자동으로 채운다 (앱이 열려 있는 동안만). */
+    /**
+     * 제목이 비어 있는 링크를 자동으로 채운다 (앱이 열려 있는 동안만).
+     *
+     * 한 건씩 350ms 쉬어 가던 방식을 버리고 6개씩 동시에 받는다.
+     * 진행률은 끝난 건수로 세고, 5건마다 화면을 새로 고친다.
+     */
     fun startAutoFetch(limit: Int = 30) {
         if (autoFetchJob?.isActive == true) return
         autoFetchJob = viewModelScope.launch {
             val pending = repository.pending(limit)
             if (pending.isEmpty()) return@launch
             _state.update { it.copy(autoFetch = AutoFetchProgress(0, pending.size)) }
-            var done = 0
-            var success = 0
-            for (link in pending) {
-                if (!isActive) break
-                _state.update { it.copy(fetchingIds = it.fetchingIds + link.id) }
-                val result = repository.fetchMetadata(link)
-                if (result.success) success++
-                _state.update { it.copy(fetchingIds = it.fetchingIds - link.id) }
-                done++
-                _state.update { it.copy(autoFetch = AutoFetchProgress(done, pending.size)) }
-                if (done % 5 == 0) refresh()
-                delay(350)
+            val done = AtomicInteger(0)
+            val success = AtomicInteger(0)
+            val gate = Semaphore(AUTO_FETCH_CONCURRENCY)
+            try {
+                coroutineScope {
+                    pending.map { link ->
+                        async {
+                            gate.withPermit {
+                                if (!isActive) return@withPermit
+                                _state.update { it.copy(fetchingIds = it.fetchingIds + link.id) }
+                                val result = try {
+                                    repository.fetchMetadata(link)
+                                } finally {
+                                    _state.update { it.copy(fetchingIds = it.fetchingIds - link.id) }
+                                }
+                                if (result.success) success.incrementAndGet()
+                                val finished = done.incrementAndGet()
+                                _state.update {
+                                    it.copy(autoFetch = AutoFetchProgress(finished, pending.size))
+                                }
+                                if (finished % 5 == 0) refresh()
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                // 중단되었을 때도 카드의 로딩 표시는 반드시 뗀다(중단 시 상태 정리는 stopAutoFetch 담당).
+                _state.update { it.copy(fetchingIds = emptySet()) }
             }
             refresh()
+            val fetched = success.get()
             _state.update {
                 it.copy(
                     autoFetch = null,
-                    message = if (success > 0) "제목 ${success}개를 새로 불러왔어요" else null,
+                    message = if (fetched > 0) "제목 ${fetched}개를 새로 불러왔어요" else it.message,
                 )
             }
             maybeAutoClassify()
@@ -944,5 +972,8 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         /** 다시 시도해도 같은 결과인 응답 코드(키·모델 문제) */
         private val AUTH_FAILURE_CODES = setOf(400, 401, 403, 404)
+
+        /** 제목을 동시에 받아 오는 개수. 사이트에 부담을 주지 않을 만큼만. */
+        private const val AUTO_FETCH_CONCURRENCY = 6
     }
 }

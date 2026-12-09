@@ -350,22 +350,48 @@ class LinkRepository(context: Context) {
             db.markFetched(link.id)
             return@withContext FetchResult(db.findById(link.id), false)
         }
-        val finalUrl = metadata.finalUrl.ifBlank { link.openUrl }
-        val finalDomain = UrlUtils.domainOf(finalUrl)
-        val title = link.title.ifBlank { metadata.title }
+
+        // 리다이렉트로 풀린 최종 주소도 공유·추적 파라미터를 떼고 저장한다.
+        val touchedUrl = metadata.finalUrl.ifBlank { link.openUrl }
+        val finalUrl = UrlUtils.normalize(touchedUrl)
+        val finalDomain = UrlUtils.domainOf(finalUrl).ifBlank { link.domain }
+
+        // 제목은 웹에서 받은 진짜 제목이 있으면 그것으로. 대화 글·껍데기 제목은 덮어쓴다.
+        val replaceTitle = MetadataHeuristics.shouldReplaceTitle(
+            existing = link.title,
+            fetchedAt = link.fetchedAt,
+            metadataTitle = metadata.title,
+            finalUrl = finalUrl,
+        )
+        val title = if (replaceTitle) metadata.title.trim().take(300) else link.title
+        val description = link.description.ifBlank { metadata.description.trim().take(500) }
+
+        // 최종 주소가 아직 짧은 링크 껍데기라면 resolvedUrl 로 저장하지 않는다.
+        val resolvedUrl = if (
+            finalUrl.isNotBlank() &&
+            finalUrl != link.url &&
+            finalUrl != link.resolvedUrl &&
+            !MetadataHeuristics.isRedirectWrapper(touchedUrl)
+        ) {
+            finalUrl
+        } else {
+            ""
+        }
+
         val classification = Classifier.classify(
-            url = finalUrl,
+            url = finalUrl.ifBlank { link.openUrl },
             domain = finalDomain,
-            title = title,
-            description = link.description.ifBlank { metadata.description },
+            title = title.ifBlank { link.title },
+            description = description,
             source = link.source,
             rules = db.rules(),
         )
         db.applyMetadata(
             id = link.id,
-            title = metadata.title,
-            description = metadata.description,
-            resolvedUrl = finalUrl,
+            title = title,
+            overwriteTitle = replaceTitle,
+            description = description,
+            resolvedUrl = resolvedUrl,
             finalDomain = finalDomain,
             category = classification.category,
             tags = classification.tags,

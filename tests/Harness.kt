@@ -1,10 +1,11 @@
 package com.linkdeck.app.data
 
 /**
- * 유튜브 요약 순수 로직 JVM 테스트 하네스.
+ * 순수 로직 JVM 테스트 하네스.
  *
  * 안드로이드에 의존하지 않는 파일만 컴파일해 검증한다:
- *   data/MiniJson.kt, data/YouTubeParsing.kt
+ *   data/MiniJson.kt, data/YouTubeParsing.kt, data/UrlUtils.kt,
+ *   data/MetadataHeuristics.kt, data/TxtParser.kt, data/BackupJson.kt
  *
  * 실행: android-apps/linkdeck/tests/run-tests.sh
  */
@@ -252,6 +253,170 @@ fun main() {
     check("backup numeric bool", second?.isFavorite == true && second?.isRead == true)
     eq("backup default source", "기타", second?.source)
     check("backup parse not-backup null", BackupJson.parse("{\"a\":1}") == null)
+
+    // ---------------------------------------------------------------- URL 정리 (진짜 주소만 남기기)
+    eq(
+        "youtube si 제거",
+        "https://youtube.com/watch?v=dQw4w9WgXcQ",
+        UrlUtils.normalize("https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=AbCdEf123"),
+    )
+    eq(
+        "youtube feature·si 제거, list 유지",
+        "https://youtube.com/watch?v=dQw4w9WgXcQ&list=PL123",
+        UrlUtils.normalize("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&feature=share&si=x"),
+    )
+    eq(
+        "youtu.be 공유 파라미터 제거",
+        "https://youtu.be/dQw4w9WgXcQ",
+        UrlUtils.normalize("https://youtu.be/dQw4w9WgXcQ?si=tracking&feature=share"),
+    )
+    eq("x s·t 제거", "https://x.com/jack/status/20", UrlUtils.normalize("https://x.com/jack/status/20?s=20&t=AbCd"))
+    eq(
+        "utm·fbclid 제거",
+        "https://example.com/a",
+        UrlUtils.normalize("https://example.com/a?utm_source=x&utm_medium=y&fbclid=z"),
+    )
+    eq(
+        "igsh·mibextid 제거",
+        "https://instagram.com/p/ABC",
+        UrlUtils.normalize("https://www.instagram.com/p/ABC/?igsh=MXY1&mibextid=abc"),
+    )
+    eq(
+        "네이버 블로그 모바일 주소 통일",
+        "https://blog.naver.com/ss_yi/220033860848",
+        UrlUtils.normalize("https://m.blog.naver.com/ss_yi/220033860848?trackingCode=blog_home"),
+    )
+    eq(
+        "네이버 PostView 파라미터 정리",
+        "https://blog.naver.com/PostView.naver?blogId=ss_yi&logNo=220033860848",
+        UrlUtils.normalize("https://blog.naver.com/PostView.naver?blogId=ss_yi&logNo=220033860848&noTrackingCode=true"),
+    )
+    eq("검색어 s 는 남긴다", "https://example.com/?s=고양이", UrlUtils.normalize("https://www.example.com/?s=고양이"))
+    eq("스킴·호스트 소문자", "https://example.com/post", UrlUtils.normalize("HTTPS://WWW.Example.com/post/)."))
+    eq("추적만 남은 링크", "https://example.com/a", UrlUtils.normalize("https://example.com/a?utm_source=twitter"))
+    eq("글번호·페이지 유지", "https://example.com/list?id=99&page=2", UrlUtils.normalize("https://example.com/list?id=99&page=2&utm_source=x"))
+    eq(
+        "네이버 검색어 유지",
+        "https://search.naver.com/search.naver?where=news&query=한글",
+        UrlUtils.normalize("https://search.naver.com/search.naver?where=news&query=한글&sm=tab_opt"),
+    )
+    eq("게시물 파라미터 a 유지", "https://example.com/view?a=1&b=2", UrlUtils.normalize("https://example.com/view?a=1&b=2"))
+    eq("본문에서 URL만", "https://example.com/a", UrlUtils.findFirstUrl("이거 진짜 웃기다 ㅋㅋㅋ https://example.com/a"))
+    eq("짧은 주소 표시", "youtube.com/watch?v=…&list=…", UrlUtils.prettyUrl("https://www.youtube.com/watch?v=x&list=y"))
+
+    // ---------------------------------------------------------------- .txt 가져오기 (채팅 글을 제목으로 쓰지 않기)
+    val kakao = """
+        2026년 3월 23일 오후 11:30, 김도겸 : 이거 봐봐 완전 웃기다 ㅋㅋㅋ https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc
+        2026년 3월 23일 오후 11:31, 나 : 진짜 웃기네 https://m.blog.naver.com/ss_yi/220033860848
+        2026년 3월 23일 오후 11:32, 나 : 링크 없이 그냥 하는 말
+    """.trimIndent()
+    val kakaoParsed = TxtParser.parse(kakao, 0L)
+    check("대화 형식 인식", kakaoParsed.conversationFormat)
+    eq("대화 링크 수", 2, kakaoParsed.links.size)
+    eq("채팅 글은 제목이 아님", "", kakaoParsed.links[0].title)
+    eq("대화 URL 정리", "https://youtube.com/watch?v=dQw4w9WgXcQ", kakaoParsed.links[0].url)
+    eq("대화 네이버 URL 정리", "https://blog.naver.com/ss_yi/220033860848", kakaoParsed.links[1].url)
+
+    val plainList = """
+        제목 하나 - https://example.com/a?utm_source=newsletter
+        https://github.com/betterflow1027/LinkBrain
+    """.trimIndent()
+    val plainParsed = TxtParser.parse(plainList, 0L)
+    check("일반 목록 형식", !plainParsed.conversationFormat)
+    eq("일반 목록 링크 수", 2, plainParsed.links.size)
+    eq("일반 목록 제목 유지", "제목 하나", plainParsed.links[0].title)
+    eq("일반 목록 URL 정리", "https://example.com/a", plainParsed.links[0].url)
+    eq("제목 없는 줄은 빈 제목", "", plainParsed.links[1].title)
+
+    // ---------------------------------------------------------------- 제목 판정
+    check("유튜브 껍데기 제목", MetadataHeuristics.isPlaceholderTitle("YouTube", "https://youtube.com/watch?v=x"))
+    check("네이버 블로그 껍데기", MetadataHeuristics.isPlaceholderTitle("네이버 블로그", "https://blog.naver.com/a/1"))
+    check("naver blog 껍데기", MetadataHeuristics.isPlaceholderTitle("naver blog", "https://blog.naver.com/a/1"))
+    check("차단 페이지 껍데기", MetadataHeuristics.isPlaceholderTitle("Just a moment...", "https://a.b/c"))
+    check("로그인 껍데기", MetadataHeuristics.isPlaceholderTitle("로그인", "https://instagram.com/p/x"))
+    check("도메인 그대로", MetadataHeuristics.isPlaceholderTitle("github.com", "https://github.com/x/y"))
+    check("두 글자 제목", MetadataHeuristics.isPlaceholderTitle("X", "https://x.com/jack"))
+    check("진짜 제목은 통과", !MetadataHeuristics.isPlaceholderTitle("고양이가 밥을 먹는 이유", "https://a.b/c"))
+    check("URL 같은 제목", MetadataHeuristics.isUrlLike("https://a.b/c"))
+    check("대화 글 판정", MetadataHeuristics.isChatterLike("이거 봐봐 ㅋㅋ 카톡에서 보냈어"))
+
+    check("처음 받은 제목 교체", MetadataHeuristics.shouldReplaceTitle("", 0L, "진짜 제목", "https://a.b/c"))
+    check("대화 글 제목 교체", MetadataHeuristics.shouldReplaceTitle("이거 봐봐 ㅋㅋㅋ", 0L, "진짜 제목", "https://a.b/c"))
+    check("껍데기 제목 교체", MetadataHeuristics.shouldReplaceTitle("YouTube", 123L, "진짜 제목", "https://youtube.com/watch?v=x"))
+    check("이미 받은 제목은 유지", !MetadataHeuristics.shouldReplaceTitle("진짜 제목", 123L, "다른 제목", "https://a.b/c"))
+    check("껍데기 새 제목 거부", !MetadataHeuristics.shouldReplaceTitle("", 0L, "Just a moment...", "https://a.b/c"))
+    check("빈 새 제목 거부", !MetadataHeuristics.shouldReplaceTitle("", 0L, "", "https://a.b/c"))
+
+    // ---------------------------------------------------------------- 사이트별 처리
+    eq(
+        "네이버 블로그는 모바일 주소로",
+        "https://m.blog.naver.com/ss_yi/220033860848",
+        MetadataHeuristics.fetchUrlFor("https://blog.naver.com/ss_yi/220033860848"),
+    )
+    eq(
+        "네이버 PostView 는 모바일로",
+        "https://m.blog.naver.com/PostView.naver?blogId=ss_yi&logNo=220033860848",
+        MetadataHeuristics.fetchUrlFor("https://blog.naver.com/PostView.naver?blogId=ss_yi&logNo=220033860848&noTrackingCode=true"),
+    )
+    eq(
+        "모바일 주소는 그대로",
+        "https://m.blog.naver.com/ss_yi/1",
+        MetadataHeuristics.fetchUrlFor("https://m.blog.naver.com/ss_yi/1"),
+    )
+    eq("다른 사이트는 그대로", "https://example.com/a", MetadataHeuristics.fetchUrlFor("https://example.com/a"))
+
+    val ytOEmbed = MetadataHeuristics.oEmbed("https://youtu.be/dQw4w9WgXcQ")
+    check(
+        "유튜브 oEmbed 주소",
+        ytOEmbed != null && ytOEmbed.kind == MetadataHeuristics.OEmbedKind.YOUTUBE &&
+            ytOEmbed.endpoint ==
+            "https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DdQw4w9WgXcQ&format=json",
+    )
+    check(
+        "X oEmbed 주소",
+        MetadataHeuristics.oEmbed("https://x.com/jack/status/20")?.kind == MetadataHeuristics.OEmbedKind.X,
+    )
+    check("일반 사이트는 oEmbed 없음", MetadataHeuristics.oEmbed("https://example.com/a") == null)
+    check("X 상태 아닌 링크는 oEmbed 없음", MetadataHeuristics.oEmbed("https://x.com/jack") == null)
+
+    val ytJson = """{"title":"Rick Astley - Never Gonna Give You Up","author_name":"Rick Astley"}"""
+    eq(
+        "유튜브 oEmbed 제목",
+        "Rick Astley - Never Gonna Give You Up",
+        MetadataHeuristics.parseOEmbed(ytJson, MetadataHeuristics.OEmbedKind.YOUTUBE)?.first,
+    )
+    val xJson = """{"author_name":"jack","html":"\u003Cblockquote class=\"twitter-tweet\"\u003E\u003Cp lang=\"en\" dir=\"ltr\"\u003Ejust setting up my twttr\u003C/p\u003E&mdash; jack (@jack) \u003Ca href=\"https://x.com/jack/status/20\"\u003EMarch 21, 2006\u003C/a\u003E\u003C/blockquote\u003E"}"""
+    eq(
+        "X oEmbed 본문",
+        "just setting up my twttr",
+        MetadataHeuristics.parseOEmbed(xJson, MetadataHeuristics.OEmbedKind.X)?.first,
+    )
+    eq(
+        "X 문서 제목에서 본문",
+        "just setting up my twttr",
+        MetadataHeuristics.xTextFromDocumentTitle("jack on X: \"just setting up my twttr\" / X"),
+    )
+    eq("X 문서 제목 형식 다르면 빈 값", "", MetadataHeuristics.xTextFromDocumentTitle("X"))
+
+    check("share.google 감지", MetadataHeuristics.isRedirectWrapper("https://share.google/abc"))
+    check("t.co 감지", MetadataHeuristics.isRedirectWrapper("https://t.co/abc"))
+    check("일반 주소는 아님", !MetadataHeuristics.isRedirectWrapper("https://example.com/a"))
+
+    val headHtml = "<html><head><title>t</title></head><body><p>본문</p></body></html>"
+    val headBytes = headHtml.toByteArray()
+    val headEnd = MetadataHeuristics.findHeadEnd(headBytes)
+    eq("head 끝 위치", "<html><head><title>t</title></head>", String(headBytes.copyOfRange(0, headEnd)))
+    val upperHead = "<HTML><HEAD><TITLE>t</TITLE></HEAD><BODY>x</BODY></HTML>".toByteArray()
+    check("대문자 head 도 찾음", MetadataHeuristics.findHeadEnd(upperHead) > 0)
+    check("head 없으면 -1", MetadataHeuristics.findHeadEnd("<title>t</title>".toByteArray()) == -1)
+
+    // ---------------------------------------------------------------- 공유 제목 정리
+    eq("카톡 대화 제목 버림", "", UrlUtils.sanitizeSharedTitle("이거 봐봐 ㅋㅋㅋ 카톡에서 보냈어", "https://example.com/a"))
+    eq("여러 줄 제목 버림", "", UrlUtils.sanitizeSharedTitle("첫 줄\n둘째 줄", "https://example.com/a"))
+    eq("주소만인 제목 버림", "", UrlUtils.sanitizeSharedTitle("youtu.be", "https://youtu.be/x"))
+    eq("사이트 이름 제목 버림", "", UrlUtils.sanitizeSharedTitle("YouTube", "https://youtu.be/x"))
+    eq("정상 제목 유지", "고양이 키우기", UrlUtils.sanitizeSharedTitle("고양이 키우기", "https://example.com/a"))
+    eq("URL 든 제목 버림", "", UrlUtils.sanitizeSharedTitle("https://example.com/a 공유", "https://example.com/a"))
 
     println()
     println("결과: 통과 $passed · 실패 $failed")
