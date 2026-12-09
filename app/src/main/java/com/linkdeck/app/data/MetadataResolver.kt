@@ -32,6 +32,8 @@ class MetadataResolver(context: Context) {
         val reachable: Boolean,
         /** 제목을 oEmbed 로 받았는지(HTML 을 읽지 않았다) */
         val viaOEmbed: Boolean = false,
+        /** og:image·twitter:image 또는 유튜브 썸네일 주소. 못 찾으면 빈 문자열. */
+        val imageUrl: String = "",
     )
 
     private class HtmlPage(val finalUrl: String, val doc: Document)
@@ -61,7 +63,8 @@ class MetadataResolver(context: Context) {
 
         val title = titleOf(page.doc, page.finalUrl, normalized)
         val description = descriptionOf(page.doc)
-        Metadata(title, description, page.finalUrl, true)
+        val image = imageOf(page.doc, page.finalUrl, normalized)
+        Metadata(title, description, page.finalUrl, true, imageUrl = image)
     }
 
     // ------------------------------------------------------------ oEmbed
@@ -81,7 +84,16 @@ class MetadataResolver(context: Context) {
                 if (!response.isSuccessful) return null
                 val body = response.body?.string().orEmpty()
                 val parsed = MetadataHeuristics.parseOEmbed(body, request.kind) ?: return null
-                Metadata(parsed.first, parsed.second, originalUrl, true, viaOEmbed = true)
+                // 유튜브는 oEmbed 의 thumbnail_url 을 쓰고, 없으면 기본 썸네일 주소로 채운다.
+                val image = parsed.imageUrl.ifBlank { MetadataHeuristics.youtubeThumbnail(originalUrl) }
+                Metadata(
+                    title = parsed.title,
+                    description = parsed.description,
+                    finalUrl = originalUrl,
+                    reachable = true,
+                    viaOEmbed = true,
+                    imageUrl = image,
+                )
             }
         } catch (t: Throwable) {
             null
@@ -166,6 +178,26 @@ class MetadataResolver(context: Context) {
             .orEmpty()
             .clean()
             .take(300)
+    }
+
+    /**
+     * 대표 이미지: 유튜브는 영상 썸네일이 가장 정확해서 먼저 쓰고,
+     * 그 밖에는 og:image → twitter:image → link[rel=image_src] 순으로 고른다.
+     */
+    private fun imageOf(doc: Document, finalUrl: String, originalUrl: String): String {
+        MetadataHeuristics.youtubeThumbnail(finalUrl).takeIf { it.isNotBlank() }?.let { return it }
+        val candidates = listOf(
+            doc.selectFirst("meta[property=og:image:secure_url]")?.attr("content"),
+            doc.selectFirst("meta[property=og:image]")?.attr("content"),
+            doc.selectFirst("meta[name=twitter:image]")?.attr("content"),
+            doc.selectFirst("meta[name=twitter:image:src]")?.attr("content"),
+            doc.selectFirst("link[rel=image_src]")?.attr("href"),
+        ).filter { !it.isNullOrBlank() }
+        val picked = MetadataHeuristics.pickImageUrl(candidates, finalUrl)
+        if (picked.isNotBlank()) return picked
+        // jsoup 이 못 집은 태그(깨진 head)는 정규식으로 한 번 더 훑는다.
+        return MetadataHeuristics.extractImageUrl(doc.head().html(), finalUrl)
+            .ifBlank { MetadataHeuristics.youtubeThumbnail(originalUrl) }
     }
 
     private fun descriptionOf(doc: Document): String {

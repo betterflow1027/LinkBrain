@@ -388,13 +388,13 @@ fun main() {
     eq(
         "유튜브 oEmbed 제목",
         "Rick Astley - Never Gonna Give You Up",
-        MetadataHeuristics.parseOEmbed(ytJson, MetadataHeuristics.OEmbedKind.YOUTUBE)?.first,
+        MetadataHeuristics.parseOEmbed(ytJson, MetadataHeuristics.OEmbedKind.YOUTUBE)?.title,
     )
     val xJson = """{"author_name":"jack","html":"\u003Cblockquote class=\"twitter-tweet\"\u003E\u003Cp lang=\"en\" dir=\"ltr\"\u003Ejust setting up my twttr\u003C/p\u003E&mdash; jack (@jack) \u003Ca href=\"https://x.com/jack/status/20\"\u003EMarch 21, 2006\u003C/a\u003E\u003C/blockquote\u003E"}"""
     eq(
         "X oEmbed 본문",
         "just setting up my twttr",
-        MetadataHeuristics.parseOEmbed(xJson, MetadataHeuristics.OEmbedKind.X)?.first,
+        MetadataHeuristics.parseOEmbed(xJson, MetadataHeuristics.OEmbedKind.X)?.title,
     )
     eq(
         "X 문서 제목에서 본문",
@@ -653,6 +653,145 @@ fun main() {
     eq("병합된 메모", "영상 메모", mergedYoutube?.note)
     check("병합된 읽음", mergedYoutube?.isRead == true)
 
+    // ---------------------------------------------------------------- 대표 이미지 (og:image)
+    val imageHtml = """
+        <html><head>
+          <meta name="twitter:image" content="https://cdn.example.com/twitter.jpg">
+          <meta property="og:image" content="https://cdn.example.com/og.jpg">
+        </head><body></body></html>
+    """
+    eq("og:image 우선", "https://cdn.example.com/og.jpg", MetadataHeuristics.extractImageUrl(imageHtml, "https://example.com/post"))
+    eq(
+        "og:image:secure_url 최우선",
+        "https://secure.example.com/s.jpg",
+        MetadataHeuristics.extractImageUrl(
+            """<meta property="og:image" content="https://cdn.example.com/og.jpg"><meta property="og:image:secure_url" content="https://secure.example.com/s.jpg">""",
+            "https://example.com/",
+        ),
+    )
+    eq(
+        "twitter:image 만 있을 때",
+        "https://cdn.example.com/twitter.jpg",
+        MetadataHeuristics.extractImageUrl(
+            """<meta name="twitter:image" content="https://cdn.example.com/twitter.jpg">""",
+            "https://example.com/",
+        ),
+    )
+    eq(
+        "속성 순서가 뒤집혀도 찾음",
+        "https://cdn.example.com/d.jpg",
+        MetadataHeuristics.extractImageUrl(
+            """<meta content="https://cdn.example.com/d.jpg" property="og:image">""",
+            "https://example.com/",
+        ),
+    )
+    eq(
+        "상대 경로는 base 기준 절대 주소로",
+        "https://example.com/images/a.jpg",
+        MetadataHeuristics.extractImageUrl("""<meta property="og:image" content="/images/a.jpg">""", "https://example.com/post/1"),
+    )
+    eq(
+        "폴더 상대 경로",
+        "https://example.com/blog/img/a.jpg",
+        MetadataHeuristics.extractImageUrl("""<meta property="og:image" content="img/a.jpg">""", "https://example.com/blog/post"),
+    )
+    eq(
+        "프로토콜 상대 주소",
+        "https://cdn.example.com/p.jpg",
+        MetadataHeuristics.extractImageUrl("""<meta property="og:image" content="//cdn.example.com/p.jpg">""", "https://example.com/"),
+    )
+    eq(
+        "&amp; 는 & 로",
+        "https://img.example.com/a.jpg?w=600&h=400",
+        MetadataHeuristics.extractImageUrl(
+            """<meta property="og:image" content="https://img.example.com/a.jpg?w=600&amp;h=400">""",
+            "https://example.com/",
+        ),
+    )
+    eq(
+        "link rel=image_src",
+        "https://cdn.example.com/link.jpg",
+        MetadataHeuristics.extractImageUrl(
+            """<link rel="image_src" href="https://cdn.example.com/link.jpg">""",
+            "https://example.com/",
+        ),
+    )
+    eq(
+        "data: 이미지는 버림",
+        "",
+        MetadataHeuristics.extractImageUrl("""<meta property="og:image" content="data:image/png;base64,AAA">""", "https://example.com/"),
+    )
+    eq(
+        "svg 는 버림(BitmapFactory 가 못 읽음)",
+        "",
+        MetadataHeuristics.extractImageUrl("""<meta property="og:image" content="https://example.com/logo.svg">""", "https://example.com/"),
+    )
+    eq(
+        "data: 다음 후보로 넘어감",
+        "https://cdn.example.com/ok.jpg",
+        MetadataHeuristics.extractImageUrl(
+            """<meta property="og:image" content="data:image/gif;base64,AAA"><meta name="twitter:image" content="https://cdn.example.com/ok.jpg">""",
+            "https://example.com/",
+        ),
+    )
+    eq("이미지 없음", "", MetadataHeuristics.extractImageUrl("<html><head><title>t</title></head></html>", "https://example.com/"))
+    eq("빈 HTML", "", MetadataHeuristics.extractImageUrl("", "https://example.com/"))
+
+    // 유튜브 썸네일
+    eq(
+        "유튜브 watch 썸네일",
+        "https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        MetadataHeuristics.youtubeThumbnail("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    )
+    eq(
+        "youtu.be 썸네일",
+        "https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        MetadataHeuristics.youtubeThumbnail("https://youtu.be/dQw4w9WgXcQ?si=x"),
+    )
+    eq("유튜브 아님", "", MetadataHeuristics.youtubeThumbnail("https://example.com/watch?v=dQw4w9WgXcQ"))
+
+    // oEmbed thumbnail_url
+    val ytThumbOEmbed = MetadataHeuristics.parseOEmbed(
+        """{"title":"영상 제목","thumbnail_url":"https://i.ytimg.com/vi/abc/hqdefault.jpg"}""",
+        MetadataHeuristics.OEmbedKind.YOUTUBE,
+    )
+    eq("oEmbed 제목", "영상 제목", ytThumbOEmbed?.title)
+    eq("oEmbed 썸네일", "https://i.ytimg.com/vi/abc/hqdefault.jpg", ytThumbOEmbed?.imageUrl)
+    val xOEmbed = MetadataHeuristics.parseOEmbed(
+        """{"html":"<blockquote><p>트윗 본문 &mdash; 누군가</p></blockquote>"}""",
+        MetadataHeuristics.OEmbedKind.X,
+    )
+    eq("oEmbed X 본문", "트윗 본문", xOEmbed?.title)
+    check("oEmbed X 이미지 없음", xOEmbed?.imageUrl == "")
+
+    // ---------------------------------------------------------------- DB v7 (image_url)
+    val missingImage = SchemaUpgrade.imageColumnStatements(listOf("id", "url", "title"))
+    eq("v7: 컬럼이 없으면 한 문장", 1, missingImage.size)
+    eq(
+        "v7: ALTER 문",
+        "ALTER TABLE links ADD COLUMN image_url TEXT NOT NULL DEFAULT ''",
+        missingImage.firstOrNull(),
+    )
+    check(
+        "v7: 이미 있으면 아무것도 안 함",
+        SchemaUpgrade.imageColumnStatements(listOf("id", "url", "image_url")).isEmpty(),
+    )
+    check(
+        "v7: 대소문자만 달라도 있음으로 봄",
+        SchemaUpgrade.imageColumnStatements(listOf("IMAGE_URL")).isEmpty(),
+    )
+    check(
+        "v7: 두 번 적용해도 안전",
+        SchemaUpgrade.imageColumnStatements(listOf("id", "image_url") + listOf("image_url")).isEmpty(),
+    )
+
+    // 백업에 imageUrl 이 실려도 읽는다
+    val imageBackup = """
+        {"app":"LinkDeck","format":"linkdeck-backup","version":2,"count":1,"items":[
+          {"url":"https://example.com/a","title":"A","imageUrl":"https://cdn.example.com/a.jpg"}
+        ]}
+    """
+    eq("백업 imageUrl 파싱", "https://cdn.example.com/a.jpg", BackupJson.parse(imageBackup)?.firstOrNull()?.imageUrl)
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)

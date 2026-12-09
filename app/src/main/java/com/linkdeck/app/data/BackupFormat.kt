@@ -63,6 +63,7 @@ object BackupFormat {
                 "isRead" to link.isRead.toString(),
                 "resolvedUrl" to jsonString(link.resolvedUrl),
                 "description" to jsonString(link.description),
+                "imageUrl" to jsonString(link.imageUrl),
                 "aiSummary" to jsonString(link.aiSummary),
                 "summaryKind" to jsonString(link.summaryKind),
             )

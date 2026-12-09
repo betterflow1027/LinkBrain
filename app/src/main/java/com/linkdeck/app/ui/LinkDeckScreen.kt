@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +28,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -43,6 +48,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -51,6 +57,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -60,8 +67,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +92,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -103,6 +109,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linkdeck.app.data.Classifier
@@ -334,21 +341,18 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp)
-                                .padding(start = 14.dp, end = 4.dp),
+                                .height(50.dp)
+                                .padding(start = 16.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "LinkDeck",
-                                style = MaterialTheme.typography.titleMedium,
+                                fontSize = 19.sp,
                                 fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp,
                             )
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = "${"%,d".format(state.counts.unread)} / ${"%,d".format(state.counts.total)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Spacer(Modifier.width(8.dp))
+                            CountPill(unread = state.counts.unread, total = state.counts.total)
                             if (wide) {
                                 Spacer(Modifier.width(12.dp))
                                 SlimSearchField(
@@ -364,11 +368,11 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                     onFocusChanged = { focused -> if (focused) searchOpen = true },
                                     modifier = Modifier.weight(1f),
                                 )
-                                IconButton(onClick = { builderOpen = true }, modifier = Modifier.size(38.dp)) {
+                                IconButton(onClick = { builderOpen = true }, modifier = Modifier.size(34.dp)) {
                                     Icon(
                                         Icons.Rounded.Tune,
                                         contentDescription = "검색 빌더",
-                                        modifier = Modifier.size(19.dp),
+                                        modifier = Modifier.size(18.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -383,35 +387,19 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                             runCatching { searchFocus.requestFocus() }
                                         }
                                     },
-                                    modifier = Modifier.size(38.dp),
+                                    modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
                                         imageVector = if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
                                         contentDescription = if (showSearch) "검색 닫기" else "검색",
-                                        modifier = Modifier.size(20.dp),
+                                        modifier = Modifier.size(19.dp),
                                         tint = if (showSearch) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
-                            IconButton(onClick = { domainSheetOpen = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(
-                                    Icons.Rounded.Tune,
-                                    contentDescription = "도메인·고급 필터",
-                                    modifier = Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (wide) {
-                                IconButton(onClick = ::launchImportPicker, modifier = Modifier.size(38.dp)) {
-                                    Icon(
-                                        Icons.Rounded.Add,
-                                        contentDescription = ".txt 가져오기",
-                                        modifier = Modifier.size(21.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
+                            Spacer(Modifier.width(2.dp))
+                            ViewModeToggle(mode = state.viewMode, onSelect = viewModel::setViewMode)
                             Box {
                                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
                                     Icon(
@@ -569,17 +557,14 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                     )
                 }
 
-                if (hasLibrary || state.query.isNotBlank() || state.includeDomains.isNotEmpty() ||
-                    state.excludeDomains.isNotEmpty() || state.filter !is LinkFilter.All
+                if (hasLibrary || state.query.isNotBlank() || state.activeFilterCount > 0 ||
+                    state.filter !is LinkFilter.All
                 ) {
-                    FilterStrip(
+                    FilterTabsRow(
                         filter = state.filter,
-                        counts = state.counts,
-                        domains = state.domains,
-                        domainState = state::domainState,
+                        filterCount = state.activeFilterCount,
                         onSelectFilter = viewModel::selectFilter,
-                        onCycleDomain = viewModel::cycleDomain,
-                        onOpenAll = { domainSheetOpen = true },
+                        onOpenFilters = { domainSheetOpen = true },
                     )
                 }
 
@@ -600,6 +585,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                         Box(modifier = Modifier.weight(0.44f).fillMaxHeight()) {
                             LinkListPane(
                                 state = state,
+                                viewMode = state.viewMode,
                                 selectedId = selected?.id,
                                 bottomPadding = 12.dp,
                                 onImport = ::launchImportPicker,
@@ -649,6 +635,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                             )
                             else -> LinkListPane(
                                 state = state,
+                                viewMode = state.viewMode,
                                 selectedId = null,
                                 bottomPadding = 92.dp,
                                 onImport = ::launchImportPicker,
@@ -671,8 +658,15 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
         DomainFilterSheet(
             domains = state.domains,
             domainState = state::domainState,
-            onSet = viewModel::setDomainState,
-            onClear = viewModel::clearDomainFilters,
+            categoryState = state::categoryState,
+            onCycleDomain = viewModel::cycleDomain,
+            onCycleCategory = viewModel::cycleCategory,
+            onSetDomain = viewModel::setDomainState,
+            onSetCategory = viewModel::setCategoryState,
+            includeDomains = state.includeDomains,
+            excludeDomains = state.excludeDomains,
+            includeCategories = state.includeCategories,
+            excludeCategories = state.excludeCategories,
             filter = state.filter,
             sourceCounts = state.sourceCounts,
             categoryCounts = state.categoryCounts,
@@ -680,6 +674,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                 domainSheetOpen = false
                 viewModel.selectFilter(filter)
             },
+            onClear = viewModel::clearAllFilters,
             onDismiss = { domainSheetOpen = false },
         )
     }
@@ -805,6 +800,63 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
 
 // ---------------------------------------------------------------- 상단 바 / 검색
 
+/** `안 읽음 / 전체` 작은 알약. */
+@Composable
+private fun CountPill(unread: Int, total: Int) {
+    val label = listOf(unread, total).joinToString(" / ") { "%,d".format(it) }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ViewModeToggle(mode: ViewMode, onSelect: (ViewMode) -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.height(32.dp),
+    ) {
+        Row(modifier = Modifier.padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            ModeButton(Icons.Rounded.ViewAgenda, "목록", mode == ViewMode.LIST) { onSelect(ViewMode.LIST) }
+            ModeButton(Icons.Rounded.GridView, "격자", mode == ViewMode.GRID) { onSelect(ViewMode.GRID) }
+        }
+    }
+}
+
+@Composable
+private fun ModeButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            modifier = Modifier.size(16.dp),
+            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 /** 높이 40dp 의 슬림 검색창. */
 @Composable
 private fun SlimSearchField(
@@ -925,80 +977,103 @@ private fun SearchAssistRows(
     }
 }
 
-// ---------------------------------------------------------------- 필터 스트립
+// ---------------------------------------------------------------- 필터 탭
 
-/** 전체 · 안읽음 · ★ + 상위 도메인 3상태 칩 1줄. */
+/**
+ * 밑줄 탭: 전체 · 안 읽음 · 즐겨찾기 · AI 요약.
+ * 선택된 탭 아래에만 2.5dp 파란 선이 생기고, 오른쪽 끝에 `필터 N` 알약이 붙는다.
+ */
 @Composable
-private fun FilterStrip(
+private fun FilterTabsRow(
     filter: LinkFilter,
-    counts: com.linkdeck.app.data.LinkCounts,
-    domains: List<Pair<String, Int>>,
-    domainState: (String) -> DomainState,
+    filterCount: Int,
     onSelectFilter: (LinkFilter) -> Unit,
-    onCycleDomain: (String) -> Unit,
-    onOpenAll: () -> Unit,
+    onOpenFilters: () -> Unit,
 ) {
-    val top = remember(domains) { domains.take(3) }
-    LazyRow(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        item {
-            StripChip("전체 ${"%,d".format(counts.total)}", filter is LinkFilter.All) {
-                onSelectFilter(LinkFilter.All)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                UnderlineTab("전체", filter is LinkFilter.All) { onSelectFilter(LinkFilter.All) }
+                UnderlineTab("안 읽음", filter is LinkFilter.Unread) { onSelectFilter(LinkFilter.Unread) }
+                UnderlineTab("즐겨찾기", filter is LinkFilter.Favorites) { onSelectFilter(LinkFilter.Favorites) }
+                UnderlineTab("AI 요약", filter is LinkFilter.AiSummary) { onSelectFilter(LinkFilter.AiSummary) }
             }
+            Spacer(Modifier.width(6.dp))
+            FilterPillButton(count = filterCount, onClick = onOpenFilters)
         }
-        item {
-            StripChip("안읽음 ${"%,d".format(counts.unread)}", filter is LinkFilter.Unread) {
-                onSelectFilter(LinkFilter.Unread)
-            }
-        }
-        item {
-            StripChip("★ ${"%,d".format(counts.favorites)}", filter is LinkFilter.Favorites) {
-                onSelectFilter(LinkFilter.Favorites)
-            }
-        }
-        if (filter is LinkFilter.BySource || filter is LinkFilter.ByCategory) {
-            item {
-                StripChip("${filter.label} ✕", true) { onSelectFilter(LinkFilter.All) }
-            }
-        }
-        items(items = top, key = { "d:${it.first}" }) { (domain, count) ->
-            DomainChip(
-                domain = domain,
-                count = count,
-                state = domainState(domain),
-                onClick = { onCycleDomain(domain) },
-            )
-        }
-        item {
-            FilterChip(
-                selected = false,
-                onClick = onOpenAll,
-                label = { Text("도메인…", style = MaterialTheme.typography.labelSmall) },
-                trailingIcon = {
-                    Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(14.dp))
-                },
-                shape = RoundedCornerShape(50),
-            )
-        }
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
     }
 }
 
 @Composable
-private fun StripChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected,
+private fun UnderlineTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Column(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(top = 11.dp, bottom = 8.dp),
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Box(
+            modifier = Modifier
+                .height(2.5.dp)
+                .fillMaxWidth()
+                .background(
+                    if (selected) accent else Color.Transparent,
+                    RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp),
+                ),
+        )
+    }
+}
+
+/** 오른쪽 끝 `필터` 알약. 적용 중인 조건이 있으면 `필터 2` 처럼 개수를 붙인다. */
+@Composable
+private fun FilterPillButton(count: Int, onClick: () -> Unit) {
+    val active = count > 0
+    Surface(
         onClick = onClick,
-        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
         shape = RoundedCornerShape(50),
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.primary,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-        ),
-    )
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Tune,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (active) "필터 $count" else "필터",
+                fontSize = 11.5.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 목록
@@ -1006,6 +1081,7 @@ private fun StripChip(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun LinkListPane(
     state: UiState,
+    viewMode: ViewMode,
     selectedId: String?,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onImport: () -> Unit,
@@ -1027,19 +1103,50 @@ private fun LinkListPane(
             onImport = onImport,
             onClearFilters = {
                 viewModel.applyQuery("", remember = false)
-                viewModel.clearDomainFilters()
+                viewModel.clearAllFilters()
                 viewModel.selectFilter(LinkFilter.All)
             },
         )
         return
     }
+
+    if (viewMode == ViewMode.GRID) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = bottomPadding),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            gridItems(items = state.links, key = { it.id }) { link ->
+                GridLinkCard(
+                    link = link,
+                    selected = selectedId != null && link.id == selectedId,
+                    fetching = link.id in state.fetchingIds,
+                    aiBusy = link.id in state.aiBusyIds,
+                    ytBusy = link.id in state.ytBusyIds,
+                    onClick = { onClick(link) },
+                    onToggleFavorite = { viewModel.toggleFavorite(link) },
+                    onToggleRead = { viewModel.toggleRead(link) },
+                    onFetch = { viewModel.fetchOne(link) },
+                    onAiClassify = { viewModel.classifyOne(link) },
+                    onYoutubeSummary = { onSummarize(link) },
+                    onNote = { onNote(link) },
+                    onCopy = { onCopy(link.openUrl) },
+                    onShare = { onShare(link) },
+                    onDelete = { onDelete(link) },
+                )
+            }
+        }
+        return
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(bottom = bottomPadding),
     ) {
-        items(items = state.links, key = { it.id }) { link ->
-            CompactLinkCard(
+        itemsIndexed(items = state.links, key = { _, link -> link.id }) { index, link ->
+            SlimLinkRow(
                 link = link,
                 selected = selectedId != null && link.id == selectedId,
                 fetching = link.id in state.fetchingIds,
@@ -1056,6 +1163,13 @@ private fun LinkListPane(
                 onShare = { onShare(link) },
                 onDelete = { onDelete(link) },
             )
+            if (index < state.links.lastIndex) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 16.dp, end = 12.dp),
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+            }
         }
     }
 }

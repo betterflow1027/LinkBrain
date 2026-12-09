@@ -45,6 +45,19 @@ import java.util.concurrent.atomic.AtomicInteger
 
 data class AutoFetchProgress(val done: Int, val total: Int)
 
+/** 목록 보기 방식. SharedPreferences 에 저장해 앱을 다시 열어도 유지한다. */
+enum class ViewMode(val key: String) {
+    /** 초슬림 2줄 목록 */
+    LIST("list"),
+
+    /** 2열 Discover 격자 */
+    GRID("grid");
+
+    companion object {
+        fun fromKey(key: String?): ViewMode = entries.firstOrNull { it.key == key } ?: LIST
+    }
+}
+
 /** AI 자동 분류 설정 화면 상태. API 키 원문은 여기 담지 않는다(마스킹 요약만). */
 data class AiSettingsState(
     val provider: AiProvider = AiProvider.GEMINI,
@@ -86,6 +99,8 @@ data class UiState(
     val descending: Boolean = true,
     val includeDomains: Set<String> = emptySet(),
     val excludeDomains: Set<String> = emptySet(),
+    val includeCategories: Set<String> = emptySet(),
+    val excludeCategories: Set<String> = emptySet(),
     val domains: List<Pair<String, Int>> = emptyList(),
     val categoryCounts: Map<String, Int> = emptyMap(),
     val sourceCounts: Map<String, Int> = emptyMap(),
@@ -100,6 +115,7 @@ data class UiState(
     val aiBusyIds: Set<String> = emptySet(),
     val ytBusyIds: Set<String> = emptySet(),
     val importSummary: ImportSummary? = null,
+    val viewMode: ViewMode = ViewMode.LIST,
     val updateInfo: UpdateManager.UpdateInfo? = null,
     val updateChecking: Boolean = false,
     val updateProgress: Int? = null,
@@ -111,6 +127,18 @@ data class UiState(
         domain in excludeDomains -> DomainState.Exclude
         else -> DomainState.None
     }
+
+    fun categoryState(category: String): DomainState = when {
+        category in includeCategories -> DomainState.Include
+        category in excludeCategories -> DomainState.Exclude
+        else -> DomainState.None
+    }
+
+    /** '필터 N' 배지에 쓸 개수. 도메인·카테고리 포함/제외 + 출처·카테고리 단일 선택. */
+    val activeFilterCount: Int
+        get() = includeDomains.size + excludeDomains.size + includeCategories.size +
+            excludeCategories.size +
+            (if (filter is LinkFilter.BySource || filter is LinkFilter.ByCategory) 1 else 0)
 }
 
 class LinkViewModel(application: Application) : AndroidViewModel(application) {
@@ -118,14 +146,17 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = (application as LinkDeckApp).repository
     private val updates = UpdateManager(application)
     private val keys = SecureKeyStore(application)
+    private val uiPrefs = application.getSharedPreferences("linkdeck-ui", android.content.Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var searchJob: Job? = null
     private var autoFetchJob: Job? = null
     private var aiJob: Job? = null
+    private var imageJob: Job? = null
 
     init {
+        _state.update { it.copy(viewMode = ViewMode.fromKey(uiPrefs.getString(KEY_VIEW_MODE, null))) }
         viewModelScope.launch {
             val ai = withContext(Dispatchers.IO) { readAiSettings() }
             _state.update { it.copy(aiSettings = ai) }
@@ -139,6 +170,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         refresh()
         _state.update { it.copy(loading = false) }
         startAutoFetch(limit = 30)
+        fillThumbnails(limit = IMAGE_FILL_PER_LAUNCH)
         if (updates.isCheckDue()) checkForUpdate(silent = true)
     }
 
@@ -151,6 +183,8 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                 descending = snapshot.descending,
                 includeDomains = snapshot.includeDomains,
                 excludeDomains = snapshot.excludeDomains,
+                includeCategories = snapshot.includeCategories,
+                excludeCategories = snapshot.excludeCategories,
             )
         )
         val counts = repository.counts()
@@ -224,6 +258,13 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { refresh() }
     }
 
+    /** 목록 ↔ 격자. 다음에 앱을 열어도 같은 방식으로 보여준다. */
+    fun setViewMode(mode: ViewMode) {
+        if (_state.value.viewMode == mode) return
+        _state.update { it.copy(viewMode = mode) }
+        uiPrefs.edit().putString(KEY_VIEW_MODE, mode.key).apply()
+    }
+
     // ------------------------------------------------------------ 도메인 필터
 
     fun cycleDomain(domain: String) {
@@ -255,6 +296,77 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.includeDomains.isEmpty() && _state.value.excludeDomains.isEmpty()) return
         _state.update { it.copy(includeDomains = emptySet(), excludeDomains = emptySet()) }
         viewModelScope.launch { refresh() }
+    }
+
+    fun cycleCategory(category: String) {
+        when (_state.value.categoryState(category)) {
+            DomainState.None -> setCategoryState(category, DomainState.Include)
+            DomainState.Include -> setCategoryState(category, DomainState.Exclude)
+            DomainState.Exclude -> setCategoryState(category, DomainState.None)
+        }
+    }
+
+    fun setCategoryState(category: String, target: DomainState) {
+        _state.update { current ->
+            val include = current.includeCategories.toMutableSet()
+            val exclude = current.excludeCategories.toMutableSet()
+            include.remove(category)
+            exclude.remove(category)
+            when (target) {
+                DomainState.Include -> include.add(category)
+                DomainState.Exclude -> exclude.add(category)
+                DomainState.None -> Unit
+            }
+            current.copy(includeCategories = include, excludeCategories = exclude)
+        }
+        viewModelScope.launch { refresh() }
+    }
+
+    /** 도메인·카테고리 필터를 모두 푼다(시트의 초기화). */
+    fun clearAllFilters() {
+        val snapshot = _state.value
+        if (
+            snapshot.includeDomains.isEmpty() && snapshot.excludeDomains.isEmpty() &&
+            snapshot.includeCategories.isEmpty() && snapshot.excludeCategories.isEmpty()
+        ) {
+            return
+        }
+        _state.update {
+            it.copy(
+                includeDomains = emptySet(),
+                excludeDomains = emptySet(),
+                includeCategories = emptySet(),
+                excludeCategories = emptySet(),
+            )
+        }
+        viewModelScope.launch { refresh() }
+    }
+
+    /**
+     * 대표 이미지가 없는 링크 몇 개를 조용히 채운다.
+     * 1.5.0 으로 올린 기존 보관함에도 썸네일이 생기도록, 앱을 열 때마다 조금씩만 받는다.
+     * 실패해도 아무 안내를 띄우지 않고(다음에 다시 시도), 제목·분류는 건드리지 않는다.
+     */
+    private fun fillThumbnails(limit: Int) {
+        if (imageJob?.isActive == true) return
+        imageJob = viewModelScope.launch {
+            val pending = repository.pendingThumbnails(limit)
+            if (pending.isEmpty()) return@launch
+            val gate = Semaphore(3)
+            var changed = 0
+            coroutineScope {
+                pending.map { link ->
+                    async {
+                        gate.withPermit {
+                            if (isActive && runCatching { repository.fetchImageOnly(link) }.getOrDefault(false)) {
+                                changed++
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            if (changed > 0) refresh()
+        }
     }
 
     // ------------------------------------------------------------ 분류 규칙
@@ -975,5 +1087,10 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
 
         /** 제목을 동시에 받아 오는 개수. 사이트에 부담을 주지 않을 만큼만. */
         private const val AUTO_FETCH_CONCURRENCY = 6
+
+        /** 앱을 열 때마다 대표 이미지를 조용히 채우는 건수. */
+        private const val IMAGE_FILL_PER_LAUNCH = 12
+
+        private const val KEY_VIEW_MODE = "view_mode"
     }
 }

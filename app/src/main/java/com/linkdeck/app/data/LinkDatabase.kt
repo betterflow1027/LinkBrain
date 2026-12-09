@@ -35,6 +35,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 is_read INTEGER NOT NULL DEFAULT 0,
                 resolved_url TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
+                image_url TEXT NOT NULL DEFAULT '',
                 fetched_at INTEGER NOT NULL DEFAULT 0,
                 ai_summary TEXT NOT NULL DEFAULT '',
                 ai_at INTEGER NOT NULL DEFAULT 0,
@@ -103,7 +104,22 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 6) {
             migrateUrls(db)
         }
+        // v7(1.5.0): 목록·격자에 대표 이미지(og:image)를 보여주기 위해 image_url 을 더한다.
+        // 이미 컬럼이 있으면 아무것도 하지 않는다(SchemaUpgrade 가 판단).
+        if (oldVersion < 7) {
+            for (sql in SchemaUpgrade.imageColumnStatements(columnNames(db, TABLE))) {
+                db.execSQL(sql)
+            }
+        }
     }
+
+    /** `PRAGMA table_info` 로 지금 테이블의 컬럼 이름만 읽는다. */
+    private fun columnNames(db: SQLiteDatabase, table: String): List<String> =
+        db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            val index = c.getColumnIndex("name")
+            if (index < 0) return emptyList()
+            buildList { while (c.moveToNext()) add(c.getString(index) ?: "") }
+        }
 
     // ---------------------------------------------------------------- 주소 정리 (DB v6)
 
@@ -204,9 +220,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     fun counts(): LinkCounts = readableDatabase.rawQuery(
         "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0), " +
-            "COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0) FROM $TABLE", null
+            "COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0), " +
+            "COALESCE(SUM(CASE WHEN TRIM(ai_summary) <> '' THEN 1 ELSE 0 END), 0) FROM $TABLE", null
     ).use { c ->
-        if (c.moveToFirst()) LinkCounts(c.getInt(0), c.getInt(1), c.getInt(2)) else LinkCounts()
+        if (c.moveToFirst()) {
+            LinkCounts(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3))
+        } else {
+            LinkCounts()
+        }
     }
 
     fun sourceCounts(): Map<String, Int> {
@@ -254,6 +275,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             is LinkFilter.All -> Unit
             is LinkFilter.Favorites -> and("is_favorite = 1")
             is LinkFilter.Unread -> and("is_read = 0")
+            is LinkFilter.AiSummary -> and("TRIM(ai_summary) <> ''")
             is LinkFilter.BySource -> {
                 and("(source = ? OR source_label LIKE ?)")
                 args.add(filter.source)
@@ -272,6 +294,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         if (query.excludeDomains.isNotEmpty()) {
             and("domain NOT IN (${query.excludeDomains.joinToString(",") { "?" }})")
             args.addAll(query.excludeDomains)
+        }
+        if (query.includeCategories.isNotEmpty()) {
+            and("category IN (${query.includeCategories.joinToString(",") { "?" }})")
+            args.addAll(query.includeCategories)
+        }
+        if (query.excludeCategories.isNotEmpty()) {
+            and("category NOT IN (${query.excludeCategories.joinToString(",") { "?" }})")
+            args.addAll(query.excludeCategories)
         }
 
         SearchQuery.parse(query.search).toSql()?.let { sql ->
@@ -307,6 +337,16 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             arrayOf(limit.toString())
         ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
     }
+
+    /**
+     * 대표 이미지가 아직 없는, 정보를 한 번 받아 둔 링크 (최신순).
+     * 앱을 열 때 몇 개씩 조용히 채워 기존 보관함에도 썸네일이 생기게 한다.
+     */
+    fun pendingThumbnails(limit: Int): List<Link> = readableDatabase.rawQuery(
+        "SELECT * FROM $TABLE WHERE fetched_at <> 0 AND TRIM(image_url) = '' " +
+            "ORDER BY timestamp DESC, id DESC LIMIT ?",
+        arrayOf(limit.toString())
+    ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
 
     fun all(): List<Link> = readableDatabase.rawQuery(
         "SELECT * FROM $TABLE ORDER BY timestamp DESC, id DESC", null
@@ -412,6 +452,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         finalDomain: String,
         category: String,
         tags: List<String>,
+        imageUrl: String = "",
     ) {
         val current = findById(id) ?: return
         val updates = ContentValues()
@@ -427,6 +468,11 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         }
         if (resolvedUrl.isNotBlank() && resolvedUrl != current.url && resolvedUrl != current.resolvedUrl) {
             updates.put("resolved_url", resolvedUrl)
+        }
+        // 대표 이미지는 새로 받았을 때만 바꾼다. 이번에 못 받았다고 이미 있던 썸네일을 지우지 않는다.
+        val cleanImage = imageUrl.trim().take(1000)
+        if (cleanImage.isNotBlank() && cleanImage != current.imageUrl) {
+            updates.put("image_url", cleanImage)
         }
         if (finalDomain.isNotBlank() && finalDomain != current.domain) {
             updates.put("domain", finalDomain)
@@ -541,6 +587,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                     put("is_read", if (item.isRead) 1 else 0)
                     put("resolved_url", if (item.resolvedUrl.isBlank()) "" else UrlUtils.normalize(item.resolvedUrl))
                     put("description", item.description.take(500))
+                    put("image_url", item.imageUrl.trim().take(1000))
                     put("ai_summary", item.aiSummary.take(2_000))
                     put("ai_at", if (item.aiSummary.isNotBlank()) now else 0L)
                     put("summary_kind", if (item.aiSummary.isBlank()) "" else item.summaryKind)
@@ -580,6 +627,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
     fun setRead(id: String, read: Boolean) {
         val cv = ContentValues().apply { put("is_read", if (read) 1 else 0) }
         writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id))
+    }
+
+    /** 대표 이미지 주소만 갱신한다(이미지 채우기 작업). */
+    fun setImage(id: String, imageUrl: String) {
+        val clean = imageUrl.trim().take(1000)
+        if (clean.isEmpty()) return
+        val cv = ContentValues().apply { put("image_url", clean) }
+        writableDatabase.update(TABLE, cv, "id = ? AND TRIM(image_url) = ''", arrayOf(id))
     }
 
     fun setNote(id: String, note: String) {
@@ -665,6 +720,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             isRead = flag("is_read"),
             resolvedUrl = str("resolved_url"),
             description = str("description"),
+            imageUrl = str("image_url"),
             fetchedAt = getLong(getColumnIndexOrThrow("fetched_at")),
             aiSummary = str("ai_summary"),
             aiAt = getLong(getColumnIndexOrThrow("ai_at")),
@@ -674,7 +730,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 6
+        const val DB_VERSION = 7
         private const val TAG = "LinkDatabase"
         const val TABLE = "links"
         const val RULE_TABLE = "classify_rules"

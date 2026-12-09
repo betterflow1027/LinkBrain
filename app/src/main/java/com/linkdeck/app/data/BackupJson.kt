@@ -20,6 +20,8 @@ data class BackupLink(
     val isRead: Boolean = false,
     val resolvedUrl: String = "",
     val description: String = "",
+    /** og:image 등 페이지 대표 이미지 주소 (없으면 빈 문자열). */
+    val imageUrl: String = "",
     val aiSummary: String = "",
     val summaryKind: String = "",
 )
@@ -71,6 +73,7 @@ object BackupJson {
                 isRead = bool(map, "isRead"),
                 resolvedUrl = str(map, "resolvedUrl"),
                 description = str(map, "description"),
+                imageUrl = str(map, "imageUrl"),
                 aiSummary = str(map, "aiSummary"),
                 summaryKind = str(map, "summaryKind"),
             )

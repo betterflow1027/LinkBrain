@@ -1,8 +1,12 @@
 package com.linkdeck.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Remove
@@ -30,8 +35,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -53,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.linkdeck.app.data.Classifier
 import com.linkdeck.app.data.ClassifyRule
 import com.linkdeck.app.data.DomainState
@@ -62,81 +67,139 @@ import com.linkdeck.app.data.SearchQuery
 internal val IncludeColor = Color(0xFF0E9F6E)
 internal val ExcludeColor = Color(0xFFE53935)
 
+private val PillShape = RoundedCornerShape(50)
+
+/**
+ * 작은 알약 버튼. Material FilterChip 의 테두리·체크 표시 없이 면 색만 바꾼다.
+ * 검색 연산자 칩과 필터 태그가 같은 모양을 쓴다.
+ */
+@Composable
+internal fun TagPill(
+    label: String,
+    selected: Boolean = false,
+    accent: Color = MaterialTheme.colorScheme.primary,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = PillShape,
+        color = if (selected) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
 /** 검색 연산자 칩. */
 @Composable
 internal fun QuickChip(label: String, active: Boolean = false, onClick: () -> Unit) {
-    FilterChip(
-        selected = active,
-        onClick = onClick,
-        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-        shape = RoundedCornerShape(50),
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.primary,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-        ),
-    )
+    TagPill(label = label, selected = active, onClick = onClick)
 }
 
-/** 도메인·카테고리 3단계 칩 (없음 → 포함 → 제외). */
+/** 출처 빠른 선택 칩(하나만 선택). */
 @Composable
-internal fun DomainChip(domain: String, count: Int, state: DomainState, onClick: () -> Unit) {
+private fun SourceTagChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    TagPill(label = if (count > 0) "$label · $count" else label, selected = selected, onClick = onClick)
+}
+
+/**
+ * 도메인·카테고리 3단계 칩. 누를 때마다 `포함(+) → 제외(−) → 해제` 로 돈다.
+ * 선택 상태는 면 색과 앞의 +/− 기호로만 보여준다(테두리 없음).
+ */
+@Composable
+internal fun TagFilterChip(
+    label: String,
+    count: Int,
+    state: DomainState,
+    onClick: () -> Unit,
+) {
     val accent = when (state) {
         DomainState.Include -> IncludeColor
         DomainState.Exclude -> ExcludeColor
         DomainState.None -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val label = when (state) {
-        DomainState.Include -> "+ $domain"
-        DomainState.Exclude -> "- $domain"
-        DomainState.None -> if (count > 0) "$domain $count" else domain
-    }
-    FilterChip(
-        selected = state != DomainState.None,
+    Surface(
         onClick = onClick,
-        label = {
+        shape = PillShape,
+        color = if (state == DomainState.None) {
+            MaterialTheme.colorScheme.surfaceVariant
+        } else {
+            accent.copy(alpha = 0.12f)
+        },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state != DomainState.None) {
+                Text(
+                    text = if (state == DomainState.Include) "+" else "−",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
+                )
+                Spacer(Modifier.width(3.dp))
+            }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                fontWeight = if (state == DomainState.None) FontWeight.Medium else FontWeight.SemiBold,
+                color = if (state == DomainState.None) MaterialTheme.colorScheme.onSurface else accent,
                 maxLines = 1,
-                color = if (state == DomainState.None) MaterialTheme.colorScheme.onSurfaceVariant else accent,
+                overflow = TextOverflow.Ellipsis,
             )
-        },
-        shape = RoundedCornerShape(50),
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = accent.copy(alpha = 0.14f),
-        ),
-    )
+            if (count > 0) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "$count",
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                )
+            }
+        }
+    }
 }
 
-@Composable
-internal fun StateChip(label: String, active: Boolean, accent: Color, onClick: () -> Unit) {
-    FilterChip(
-        selected = active,
-        onClick = onClick,
-        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-        shape = RoundedCornerShape(50),
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = accent.copy(alpha = 0.18f),
-            selectedLabelColor = accent,
-        ),
-    )
-}
+/** 적용 중인 필터 하나. */
+internal data class ActiveFilter(
+    val label: String,
+    val category: Boolean,
+    val include: Boolean,
+)
 
 /**
- * 도메인·고급 필터 시트.
- * 상단에 출처·카테고리 빠른 필터, 아래에 도메인 포함/제외 전체 목록.
+ * 도메인·카테고리 필터 시트.
+ *
+ * 위쪽에 지금 적용 중인 조건을 알약으로 모아 두고(눌러서 하나씩 해제, 초기화 한 번),
+ * 아래는 출처·카테고리·도메인 태그 구름. 태그를 누르면 포함 → 제외 → 해제 순으로 바뀐다.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun DomainFilterSheet(
     domains: List<Pair<String, Int>>,
     domainState: (String) -> DomainState,
-    onSet: (String, DomainState) -> Unit,
-    onClear: () -> Unit,
+    categoryState: (String) -> DomainState,
+    onCycleDomain: (String) -> Unit,
+    onCycleCategory: (String) -> Unit,
+    onSetDomain: (String, DomainState) -> Unit,
+    onSetCategory: (String, DomainState) -> Unit,
+    includeDomains: Set<String>,
+    excludeDomains: Set<String>,
+    includeCategories: Set<String>,
+    excludeCategories: Set<String>,
     filter: LinkFilter,
     sourceCounts: Map<String, Int>,
     categoryCounts: Map<String, Int>,
     onSelectFilter: (LinkFilter) -> Unit,
+    onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -149,105 +212,183 @@ internal fun DomainFilterSheet(
     val categories = remember(categoryCounts) {
         Classifier.CATEGORIES.filter { (categoryCounts[it] ?: 0) > 0 }
     }
+    val active = remember(includeDomains, excludeDomains, includeCategories, excludeCategories) {
+        buildList {
+            includeDomains.sorted().forEach { add(ActiveFilter(it, category = false, include = true)) }
+            excludeDomains.sorted().forEach { add(ActiveFilter(it, category = false, include = false)) }
+            includeCategories.sorted().forEach { add(ActiveFilter(it, category = true, include = true)) }
+            excludeCategories.sorted().forEach { add(ActiveFilter(it, category = true, include = false)) }
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .heightIn(max = 620.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("도메인 · 고급 필터", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("필터", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onClear, enabled = active.isNotEmpty()) { Text("초기화") }
+            }
+            Text(
+                "태그를 한 번 누르면 포함(+), 두 번 누르면 제외(−), 세 번이면 해제돼요.",
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (active.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
                     Text(
-                        "출처·카테고리는 한 번 누르면 그 조건만, 도메인은 + 포함 / - 제외로 바꿔요.",
-                        style = MaterialTheme.typography.bodySmall,
+                        "적용 중 ${active.size}",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(7.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        active.forEach { item ->
+                            val accent = if (item.include) IncludeColor else ExcludeColor
+                            Surface(
+                                onClick = {
+                                    if (item.category) {
+                                        onSetCategory(
+                                            item.label,
+                                            DomainState.None,
+                                        )
+                                    } else {
+                                        onSetDomain(item.label, DomainState.None)
+                                    }
+                                },
+                                shape = PillShape,
+                                color = accent.copy(alpha = 0.12f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = (if (item.include) "포함 " else "제외 ") + item.label,
+                                        fontSize = 11.5.sp,
+                                        color = accent,
+                                        maxLines = 1,
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "${item.label} 해제",
+                                        modifier = Modifier.size(12.dp),
+                                        tint = accent,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                TextButton(onClick = onClear) { Text("도메인 해제") }
             }
 
-            if (sources.isNotEmpty() || categories.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "출처", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(sources, key = { "src:$it" }) { source ->
-                        QuickChip(
-                            label = "$source ${sourceCounts[source] ?: 0}",
-                            active = (filter as? LinkFilter.BySource)?.source == source,
+            if (sources.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                SectionLabel("출처")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    sources.forEach { source ->
+                        SourceTagChip(
+                            label = source,
+                            count = sourceCounts[source] ?: 0,
+                            selected = (filter as? LinkFilter.BySource)?.source == source,
                         ) { onSelectFilter(LinkFilter.BySource(source)) }
                     }
                 }
-                if (categories.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "카테고리", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(categories, key = { "cat:$it" }) { category ->
-                            QuickChip(
-                                label = "$category ${categoryCounts[category] ?: 0}",
-                                active = (filter as? LinkFilter.ByCategory)?.category == category,
-                            ) { onSelectFilter(LinkFilter.ByCategory(category)) }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider()
             }
 
-            Spacer(Modifier.height(8.dp))
+            if (categories.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                SectionLabel("카테고리")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    categories.forEach { category ->
+                        TagFilterChip(
+                            label = category,
+                            count = categoryCounts[category] ?: 0,
+                            state = categoryState(category),
+                        ) { onCycleCategory(category) }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            SectionLabel("도메인")
             if (domains.isEmpty()) {
                 Text(
                     "아직 도메인이 없어요. .txt 를 가져오면 여기에 쌓여요.",
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 12.dp),
+                    modifier = Modifier.padding(vertical = 10.dp),
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp),
                 ) {
-                    items(items = domains, key = { it.first }) { (domain, count) ->
-                        val state = domainState(domain)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = domain,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "$count",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            StateChip("+", state == DomainState.Include, IncludeColor) {
-                                onSet(domain, if (state == DomainState.Include) DomainState.None else DomainState.Include)
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            StateChip("-", state == DomainState.Exclude, ExcludeColor) {
-                                onSet(domain, if (state == DomainState.Exclude) DomainState.None else DomainState.Exclude)
-                            }
-                        }
+                    domains.take(MAX_DOMAIN_CHIPS).forEach { (domain, count) ->
+                        TagFilterChip(
+                            label = domain,
+                            count = count,
+                            state = domainState(domain),
+                        ) { onCycleDomain(domain) }
                     }
                 }
+                if (domains.size > MAX_DOMAIN_CHIPS) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "도메인 ${domains.size - MAX_DOMAIN_CHIPS}개는 검색창의 site: 로 좁힐 수 있어요.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            Spacer(Modifier.height(12.dp))
+
+            Spacer(Modifier.height(18.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Button(onClick = onDismiss) { Text("닫기") }
+            }
+            Spacer(Modifier.height(18.dp))
         }
     }
 }
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(bottom = 6.dp),
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** 한 시트에 그리는 도메인 칩 상한(보관함이 아주 클 때 시트가 무거워지지 않게). */
+private const val MAX_DOMAIN_CHIPS = 80
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -429,11 +570,12 @@ internal fun SearchBuilderSheet(
                         domain in excludeSites -> DomainState.Exclude
                         else -> DomainState.None
                     }
-                    DomainChip(
-                        domain = domain,
+                    TagFilterChip(
+                        label = domain,
                         count = 0,
                         state = state,
-                        onClick = {
+                    ) {
+                        run {
                             when (state) {
                                 DomainState.None -> {
                                     excludeSites = excludeSites - domain
@@ -445,8 +587,8 @@ internal fun SearchBuilderSheet(
                                 }
                                 DomainState.Exclude -> excludeSites = excludeSites - domain
                             }
-                        },
-                    )
+                        }
+                    }
                 }
             }
 
@@ -459,32 +601,23 @@ internal fun SearchBuilderSheet(
                         item in excludeCats -> DomainState.Exclude
                         else -> DomainState.None
                     }
-                    val accent = when (state) {
-                        DomainState.Include -> IncludeColor
-                        DomainState.Exclude -> ExcludeColor
-                        DomainState.None -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    FilterChip(
-                        selected = state != DomainState.None,
-                        onClick = {
-                            when (state) {
-                                DomainState.None -> {
-                                    excludeCats = excludeCats - item
-                                    includeCats = includeCats + item
-                                }
-                                DomainState.Include -> {
-                                    includeCats = includeCats - item
-                                    excludeCats = excludeCats + item
-                                }
-                                DomainState.Exclude -> excludeCats = excludeCats - item
+                    TagFilterChip(
+                        label = item,
+                        count = 0,
+                        state = state,
+                    ) {
+                        when (state) {
+                            DomainState.None -> {
+                                excludeCats = excludeCats - item
+                                includeCats = includeCats + item
                             }
-                        },
-                        label = { Text(item, style = MaterialTheme.typography.labelSmall, color = accent) },
-                        shape = RoundedCornerShape(50),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = accent.copy(alpha = 0.14f),
-                        ),
-                    )
+                            DomainState.Include -> {
+                                includeCats = includeCats - item
+                                excludeCats = excludeCats + item
+                            }
+                            DomainState.Exclude -> excludeCats = excludeCats - item
+                        }
+                    }
                 }
             }
 
@@ -604,12 +737,7 @@ internal fun ValueRow(title: String, values: List<String>, onValue: (String) -> 
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(items = values, key = { it }) { value ->
-                FilterChip(
-                    selected = false,
-                    onClick = { onValue(value) },
-                    label = { Text(value, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                    shape = RoundedCornerShape(50),
-                )
+                TagPill(label = value) { onValue(value) }
             }
         }
     }
@@ -637,19 +765,12 @@ internal fun RecentSearchRow(
             )
         }
         items(items = recents, key = { it }) { recent ->
-            FilterChip(
-                selected = false,
-                onClick = { onRecent(recent) },
-                label = {
-                    Text(recent, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                },
-                trailingIcon = {
-                    IconButton(onClick = { onRemove(recent) }, modifier = Modifier.size(18.dp)) {
-                        Icon(Icons.Rounded.Remove, contentDescription = "최근 검색 삭제", modifier = Modifier.size(12.dp))
-                    }
-                },
-                shape = RoundedCornerShape(50),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TagPill(label = recent) { onRecent(recent) }
+                IconButton(onClick = { onRemove(recent) }, modifier = Modifier.size(22.dp)) {
+                    Icon(Icons.Rounded.Remove, contentDescription = "최근 검색 삭제", modifier = Modifier.size(12.dp))
+                }
+            }
         }
         item {
             TextButton(onClick = onClear) { Text("지우기", style = MaterialTheme.typography.labelSmall) }

@@ -168,6 +168,15 @@ fun LinkDetailPanel(
             }
         }
 
+        if (link.hasImage) {
+            Spacer(Modifier.height(10.dp))
+            AsyncThumbnail(
+                url = link.imageUrl,
+                modifier = Modifier.fillMaxWidth().height(150.dp),
+                corner = 14.dp,
+            )
+        }
+
         Spacer(Modifier.height(6.dp))
         Text(
             text = link.title.ifBlank { link.domain.ifBlank { "제목 없음" } },

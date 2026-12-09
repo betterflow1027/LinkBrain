@@ -15,6 +15,13 @@ object MetadataHeuristics {
     /** oEmbed 로 물어볼 주소. 짧은 JSON 한 번이면 제목이 나와서 HTML 을 통째로 읽는 것보다 훨씬 빠르다. */
     data class OEmbedRequest(val kind: OEmbedKind, val endpoint: String)
 
+    /** oEmbed 응답에서 뽑은 값. 유튜브는 thumbnail_url 이 함께 온다. */
+    data class OEmbedData(
+        val title: String,
+        val description: String = "",
+        val imageUrl: String = "",
+    )
+
     /**
      * 이런 제목은 페이지가 준 진짜 제목이 아니라 껍데기(로그인·차단·리다이렉트)다.
      * 껍데기를 제목으로 저장하면 나중에 진짜 제목을 받아도 남아 있으므로 걸러 낸다.
@@ -167,17 +174,24 @@ object MetadataHeuristics {
         return null
     }
 
-    /** oEmbed JSON 에서 (제목, 설명) 을 뽑는다. 쓸 만한 값이 없으면 null. */
-    fun parseOEmbed(json: String, kind: OEmbedKind): Pair<String, String>? {
+    /** oEmbed JSON 에서 제목·요약·대표 이미지를 뽑는다. 쓸 만한 값이 없으면 null. */
+    fun parseOEmbed(json: String, kind: OEmbedKind): OEmbedData? {
         val root = MiniJson.parse(json) as? Map<*, *> ?: return null
         return when (kind) {
             OEmbedKind.YOUTUBE -> {
                 val title = tidy(MiniJson.str(root, "title").orEmpty())
-                if (title.isBlank()) null else title.take(300) to ""
+                if (title.isBlank()) {
+                    null
+                } else {
+                    OEmbedData(
+                        title = title.take(300),
+                        imageUrl = cleanImageUrl(MiniJson.str(root, "thumbnail_url").orEmpty()),
+                    )
+                }
             }
             OEmbedKind.X -> {
                 val text = xTextFromHtml(MiniJson.str(root, "html").orEmpty())
-                if (text.isBlank()) null else text.take(280) to ""
+                if (text.isBlank()) null else OEmbedData(title = text.take(280))
             }
         }
     }
@@ -200,6 +214,116 @@ object MetadataHeuristics {
         if (host.isEmpty()) return false
         return host in REDIRECT_WRAPPER_HOSTS || host.endsWith(".t.co") || host.endsWith(".bit.ly")
     }
+
+    // ------------------------------------------------------------ 대표 이미지 (og:image)
+
+    /** 유튜브 영상의 기본 썸네일. oEmbed 가 thumbnail_url 을 주지 않아도 이 주소로 채운다. */
+    fun youtubeThumbnail(url: String): String {
+        val id = YouTubeUrl.videoId(url) ?: return ""
+        return "https://img.youtube.com/vi/$id/hqdefault.jpg"
+    }
+
+    /**
+     * HTML head 에서 대표 이미지 주소를 찾는다.
+     * 우선순위: og:image:secure_url → og:image → twitter:image → twitter:image:src → link[rel=image_src].
+     * 상대 주소는 [baseUrl] 기준으로 풀고, data:·svg 처럼 그릴 수 없는 값은 버린다.
+     */
+    fun extractImageUrl(html: String, baseUrl: String): String {
+        if (html.isBlank()) return ""
+        val candidates = ArrayList<String?>()
+        for (key in IMAGE_META_KEYS) candidates += metaContent(html, key)
+        candidates += linkImageSrc(html)
+        return pickImageUrl(candidates, baseUrl)
+    }
+
+    /** 후보 중 처음으로 쓸 만한 이미지 주소. 없으면 빈 문자열. */
+    fun pickImageUrl(candidates: List<String?>, baseUrl: String): String =
+        candidates.asSequence()
+            .mapNotNull { resolveImageUrl(it, baseUrl) }
+            .firstOrNull()
+            .orEmpty()
+
+    /**
+     * 상대 주소를 [baseUrl] 기준 절대 주소로 푼다. http(s) 가 아니거나, 이미지로 그릴 수 없는
+     * 형식(data:·javascript:·svg) 이거나, 주소가 비어 있으면 null.
+     */
+    fun resolveImageUrl(raw: String?, baseUrl: String): String? {
+        var value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        value = value
+            .replace("&amp;", "&")
+            .replace("&#38;", "&")
+            .replace("&quot;", "\"")
+            .trim()
+            .trim('"', '\'')
+        if (value.isEmpty()) return null
+        val lower = value.lowercase()
+        if (
+            lower.startsWith("data:") || lower.startsWith("javascript:") ||
+            lower.startsWith("about:") || lower.startsWith("blob:")
+        ) {
+            return null
+        }
+        val absolute = when {
+            value.startsWith("//") -> (if (baseUrl.startsWith("https://", true)) "https:" else "http:") + value
+            value.startsWith("http://", true) || value.startsWith("https://", true) -> value
+            else -> runCatching { java.net.URI(baseUrl).resolve(value).toString() }.getOrNull() ?: return null
+        }
+        if (!absolute.startsWith("http://", true) && !absolute.startsWith("https://", true)) return null
+        // 확장자가 svg 면 BitmapFactory 가 못 읽는다(깨진 아이콘 대신 아무것도 그리지 않는다).
+        val path = absolute.substringAfter("://", "").substringBefore('?').substringBefore('#')
+        if (path.endsWith(".svg", ignoreCase = true)) return null
+        return cleanImageUrl(absolute)
+    }
+
+    /** 앞뒤 공백·따옴표만 정리하고 너무 긴 주소는 버린다. */
+    private fun cleanImageUrl(value: String): String {
+        val trimmed = value.trim().trim('"', '\'')
+        if (trimmed.isEmpty() || trimmed.length > 1000) return ""
+        if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) return ""
+        return trimmed
+    }
+
+    private val IMAGE_META_KEYS = listOf(
+        "og:image:secure_url",
+        "og:image",
+        "twitter:image",
+        "twitter:image:src",
+    )
+
+    /** `<meta property="og:image" content="...">` 형태에서 content 를 찾는다(속성 순서 무관). */
+    private fun metaContent(html: String, key: String): String? {
+        for (tag in META_TAG.findAll(html)) {
+            val text = tag.value
+            val name = attr(text, "property") ?: attr(text, "name") ?: continue
+            if (!name.equals(key, ignoreCase = true)) continue
+            attr(text, "content")?.let { return it }
+        }
+        return null
+    }
+
+    /** `<link rel="image_src" href="...">` (속성 순서 무관). */
+    private fun linkImageSrc(html: String): String? {
+        for (tag in LINK_TAG.findAll(html)) {
+            val text = tag.value
+            val rel = attr(text, "rel") ?: continue
+            if (!rel.split(' ', '\t').any { it.equals("image_src", ignoreCase = true) }) continue
+            attr(text, "href")?.let { return it }
+        }
+        return null
+    }
+
+    private fun attr(tag: String, name: String): String? {
+        val match = Regex(
+            """\b${Regex.escape(name)}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""",
+            RegexOption.IGNORE_CASE,
+        ).find(tag) ?: return null
+        val value = match.groupValues[1].ifEmpty { match.groupValues[2] }.ifEmpty { match.groupValues[3] }
+        return value.takeIf { it.isNotBlank() }
+    }
+
+    private val META_TAG = Regex("<meta\\b[^>]*>", RegexOption.IGNORE_CASE)
+    private val LINK_TAG = Regex("<link\\b[^>]*>", RegexOption.IGNORE_CASE)
 
     // ------------------------------------------------------------ HTML 앞부분만 읽기
 

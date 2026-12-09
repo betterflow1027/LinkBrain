@@ -63,6 +63,9 @@ class LinkRepository(context: Context) {
 
     suspend fun pending(limit: Int): List<Link> = withContext(io) { db.pendingMetadata(limit) }
 
+    /** 대표 이미지가 비어 있는 링크 (앱을 열 때 조용히 채울 대상). */
+    suspend fun pendingThumbnails(limit: Int): List<Link> = withContext(io) { db.pendingThumbnails(limit) }
+
     suspend fun setFavorite(id: String, favorite: Boolean) = withContext(io) { db.setFavorite(id, favorite) }
 
     suspend fun setRead(id: String, read: Boolean) = withContext(io) { db.setRead(id, read) }
@@ -346,7 +349,7 @@ class LinkRepository(context: Context) {
             db.markFetched(link.id)
             return@withContext FetchResult(null, false)
         }
-        if (metadata.title.isBlank() && metadata.description.isBlank()) {
+        if (metadata.title.isBlank() && metadata.description.isBlank() && metadata.imageUrl.isBlank()) {
             db.markFetched(link.id)
             return@withContext FetchResult(db.findById(link.id), false)
         }
@@ -395,8 +398,22 @@ class LinkRepository(context: Context) {
             finalDomain = finalDomain,
             category = classification.category,
             tags = classification.tags,
+            imageUrl = metadata.imageUrl,
         )
         FetchResult(db.findById(link.id), true)
+    }
+
+    /**
+     * 이미 있는 링크의 대표 이미지만 새로 받아 채운다.
+     * 제목·요약·분류는 건드리지 않아, 예전 링크의 보던 제목이 바뀌지 않는다.
+     */
+    suspend fun fetchImageOnly(link: Link): Boolean = withContext(io) {
+        if (link.imageUrl.isNotBlank()) return@withContext false
+        val metadata = resolver.resolve(link.openUrl) ?: return@withContext false
+        val image = metadata.imageUrl
+        if (image.isBlank()) return@withContext false
+        db.setImage(link.id, image)
+        true
     }
 
     suspend fun exportJson(): String = withContext(io) {

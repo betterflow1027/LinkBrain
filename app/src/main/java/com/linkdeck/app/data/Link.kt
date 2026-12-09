@@ -21,6 +21,8 @@ data class Link(
     val isRead: Boolean = false,
     val resolvedUrl: String = "",
     val description: String = "",
+    /** og:image 등 페이지 대표 이미지 주소. 없으면 빈 문자열. */
+    val imageUrl: String = "",
     val fetchedAt: Long = 0L,
     /** AI 가 만든 한 줄 요약 (ai_summary) */
     val aiSummary: String = "",
@@ -42,6 +44,9 @@ data class Link(
             .trim()
 
     val isYouTubeSummary: Boolean get() = summaryKind == "youtube"
+
+    /** 목록·격자에서 썸네일을 그릴 수 있는지(빈 문자열이면 아무 자리도 차지하지 않는다). */
+    val hasImage: Boolean get() = imageUrl.isNotBlank()
 
     val isYouTube: Boolean get() = YouTubeUrl.isYouTube(openUrl)
 
@@ -80,7 +85,13 @@ data class Link(
 }
 
 /** 화면 상단 요약 숫자 */
-data class LinkCounts(val total: Int = 0, val unread: Int = 0, val favorites: Int = 0)
+data class LinkCounts(
+    val total: Int = 0,
+    val unread: Int = 0,
+    val favorites: Int = 0,
+    /** AI·유튜브 요약이 있는 링크 수 ('AI 요약' 탭) */
+    val summarized: Int = 0,
+)
 
 /** AI 분류 결과를 DB 에 반영할 때 쓰는 값. */
 data class AiUpdate(
@@ -118,6 +129,8 @@ data class LinkQuery(
     val descending: Boolean = true,
     val includeDomains: Set<String> = emptySet(),
     val excludeDomains: Set<String> = emptySet(),
+    val includeCategories: Set<String> = emptySet(),
+    val excludeCategories: Set<String> = emptySet(),
 )
 
 /** 필터 종류 */
@@ -125,6 +138,8 @@ sealed class LinkFilter(val label: String) {
     data object All : LinkFilter("전체")
     data object Favorites : LinkFilter("즐겨찾기")
     data object Unread : LinkFilter("안 읽음")
+    /** AI·유튜브 요약이 있는 링크만. */
+    data object AiSummary : LinkFilter("AI 요약")
     data class BySource(val source: String) : LinkFilter(source)
     data class ByCategory(val category: String) : LinkFilter(category)
 
@@ -133,6 +148,7 @@ sealed class LinkFilter(val label: String) {
             is All -> "all"
             is Favorites -> "fav"
             is Unread -> "unread"
+            is AiSummary -> "ai"
             is BySource -> "src:$source"
             is ByCategory -> "cat:$category"
         }
