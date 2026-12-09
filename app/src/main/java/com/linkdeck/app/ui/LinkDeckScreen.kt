@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.linkdeck.app.data.ErrorReport
 import com.linkdeck.app.data.Classifier
 import com.linkdeck.app.data.DomainState
 import com.linkdeck.app.data.ExportFormat
@@ -292,6 +293,24 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
             if (link.hasTitle) putExtra(Intent.EXTRA_SUBJECT, link.title)
         }
         context.startActivity(Intent.createChooser(send, "링크 공유"))
+    }
+
+    /**
+     * 수집 오류 신고(1.8.3). 이 링크의 주소·제목·썸네일 상태를 한 통의 글로 묶어
+     * 공유창을 띄운다. 앱이 어디론가 직접 보내지 않고, 사용자가 고른 앱(피클 등)으로 넘긴다.
+     * API 키·메모·설정은 문구에 넣지 않는다([ErrorReport]).
+     */
+    fun reportError(link: Link) {
+        val version = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, ErrorReport.SUBJECT)
+            putExtra(Intent.EXTRA_TEXT, ErrorReport.build(link, version))
+        }
+        runCatching { context.startActivity(Intent.createChooser(send, ErrorReport.CHOOSER_TITLE)) }
+            .onFailure { viewModel.showMessage("신고할 앱을 열지 못했어요") }
     }
 
     fun openLink(link: Link) {
@@ -655,6 +674,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                 viewModel = viewModel,
                                 onCopy = ::copy,
                                 onShare = ::share,
+                                onReport = ::reportError,
                                 onNote = { noteTarget = it },
                                 onDelete = { deleteTarget = it },
                                 onSummarize = viewModel::summarizeYoutube,
@@ -681,6 +701,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                             onNote = { selected?.let { noteTarget = it } },
                             onCopy = { selected?.let { copy(it.openUrl) } },
                             onShare = { selected?.let(::share) },
+                            onReport = { selected?.let(::reportError) },
                             onDelete = { selected?.let { deleteTarget = it } },
                             modifier = Modifier.weight(0.56f),
                         )
@@ -708,6 +729,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                 viewModel = viewModel,
                                 onCopy = ::copy,
                                 onShare = ::share,
+                                onReport = ::reportError,
                                 onNote = { noteTarget = it },
                                 onDelete = { deleteTarget = it },
                                 onSummarize = viewModel::summarizeYoutube,
@@ -1501,6 +1523,7 @@ private fun LinkListPane(
     viewModel: LinkViewModel,
     onCopy: (String) -> Unit,
     onShare: (Link) -> Unit,
+    onReport: (Link) -> Unit,
     onNote: (Link) -> Unit,
     onDelete: (Link) -> Unit,
     onSummarize: (Link) -> Unit,
@@ -1548,6 +1571,7 @@ private fun LinkListPane(
                     onNote = { onNote(link) },
                     onCopy = { onCopy(link.openUrl) },
                     onShare = { onShare(link) },
+                    onReport = { onReport(link) },
                     onDelete = { onDelete(link) },
                     onOpenExternal = { onOpenExternal(link) },
                 )
@@ -1577,6 +1601,7 @@ private fun LinkListPane(
                 onNote = { onNote(link) },
                 onCopy = { onCopy(link.openUrl) },
                 onShare = { onShare(link) },
+                onReport = { onReport(link) },
                 onDelete = { onDelete(link) },
                 onOpenExternal = { onOpenExternal(link) },
             )

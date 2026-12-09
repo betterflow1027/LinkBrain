@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -167,6 +168,7 @@ fun SlimLinkRow(
     onNote: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onReport: () -> Unit,
     onDelete: () -> Unit,
     onOpenExternal: () -> Unit,
     modifier: Modifier = Modifier,
@@ -293,6 +295,7 @@ fun SlimLinkRow(
                         onNote = onNote,
                         onCopy = onCopy,
                         onShare = onShare,
+                        onReport = onReport,
                         onDelete = onDelete,
                         onOpenExternal = onOpenExternal,
                     )
@@ -333,6 +336,7 @@ fun GridLinkCard(
     onNote: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onReport: () -> Unit,
     onDelete: () -> Unit,
     onOpenExternal: () -> Unit,
     modifier: Modifier = Modifier,
@@ -493,6 +497,7 @@ fun GridLinkCard(
                         onNote = onNote,
                         onCopy = onCopy,
                         onShare = onShare,
+                        onReport = onReport,
                         onDelete = onDelete,
                         onOpenExternal = onOpenExternal,
                     )
@@ -515,6 +520,7 @@ private fun LinkRowMenu(
     onNote: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onReport: () -> Unit,
     onDelete: () -> Unit,
     onOpenExternal: () -> Unit,
 ) {
@@ -560,6 +566,13 @@ private fun LinkRowMenu(
             leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = { onDismiss(); onShare() },
         )
+        DropdownMenuItem(
+            text = { Text("수집 오류 신고") },
+            leadingIcon = {
+                Icon(Icons.Rounded.ReportProblem, contentDescription = null, modifier = Modifier.size(18.dp))
+            },
+            onClick = { onDismiss(); onReport() },
+        )
         HorizontalDivider()
         DropdownMenuItem(
             text = { Text("삭제", color = MaterialTheme.colorScheme.error) },
@@ -590,6 +603,7 @@ fun CardMenu(
     onNote: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onReport: () -> Unit,
     onDelete: () -> Unit,
     onOpenExternal: () -> Unit,
 ) {
@@ -634,6 +648,13 @@ fun CardMenu(
             text = { Text("공유") },
             leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = onShare,
+        )
+        DropdownMenuItem(
+            text = { Text("수집 오류 신고") },
+            leadingIcon = {
+                Icon(Icons.Rounded.ReportProblem, contentDescription = null, modifier = Modifier.size(18.dp))
+            },
+            onClick = onReport,
         )
         HorizontalDivider()
         DropdownMenuItem(

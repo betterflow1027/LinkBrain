@@ -1484,6 +1484,9 @@ fun main() {
     // ---------------------------------------------------------------- 1.8.2 Threads
     runThreadsTests()
 
+    // ---------------------------------------------------------------- 1.8.3 수집 오류 신고
+    runErrorReportTests()
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
@@ -1783,6 +1786,131 @@ private const val THREADS_GOOGLE_CARD_HTML = """<html><head><title>Threads - 드
 <meta content="Threads - 드디어 Nous Research의 AI 에이전트 Hermes Agent가 베타를 종료하고 정식 1.0..." property="og:title">
 <meta content="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRiJK_bCaduZ0_8ejZA6Rlk0AUNBdz6v_Xqqoy6tSIFdQ&amp;s=10" property="og:image">
 </head><body></body></html>"""
+
+private fun reportLink(
+    id: String,
+    url: String = "https://example.com/$id",
+    title: String = "제목 $id",
+    imageUrl: String = "https://example.com/$id.jpg",
+    resolvedUrl: String = "",
+    note: String = "",
+    aiSummary: String = "",
+    fetchedAt: Long = 1_767_000_000_000L,
+    imageTriedAt: Long = 0L,
+): Link = Link(
+    id = id,
+    url = url,
+    date = "2026-12-09",
+    timestamp = "2026-12-09 22:00",
+    title = title,
+    source = "기타",
+    category = "기타",
+    domain = UrlUtils.domainOf(url),
+    note = note,
+    aiSummary = aiSummary,
+    imageUrl = imageUrl,
+    imageTriedAt = imageTriedAt,
+    fetchedAt = fetchedAt,
+    resolvedUrl = resolvedUrl,
+)
+
+private fun runErrorReportTests() {
+    val normal = reportLink("normal", title = "고양이 키우는 법", url = "https://example.com/cats")
+    val normalText = ErrorReport.build(normal, "1.8.3")
+    eq("신고문 첫 줄", ErrorReport.HEADER, normalText.lines().first())
+    eq("신고 제목", "[LinkDeck] 수집 오류 신고", ErrorReport.SUBJECT)
+    eq("공유창 제목", "피클로 오류 신고 보내기", ErrorReport.CHOOSER_TITLE)
+    check("앱 버전 표기", normalText.contains("- 앱 버전: 1.8.3"), normalText)
+    check("주소 표기", normalText.contains("- 주소: https://example.com/cats"), normalText)
+    check("제목 표기", normalText.contains("- 현재 제목: 고양이 키우는 법"), normalText)
+    check("도메인 표기", normalText.contains("- 도메인: example.com"), normalText)
+    eq("정상 링크 상태", "수집됨 (문제 없음)", ErrorReport.status(normal))
+    check("정상 링크는 썸네일 있음", normalText.contains("- 썸네일: 있음"), normalText)
+    check("줄마다 '- ' 로 시작", normalText.lines().drop(1).all { it.startsWith("- ") }, normalText)
+    check("수집 시각 표기", Regex("- 수집: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}").containsMatchIn(normalText), normalText)
+
+    // 제목 미수집
+    val noTitle = reportLink("no-title", title = "", imageUrl = "")
+    check("제목 없음은 (없음)", ErrorReport.build(noTitle, "1.8.3").contains("- 현재 제목: (없음)"))
+    check("제목 미수집 진단", ErrorReport.status(noTitle).contains("제목 미수집"), ErrorReport.status(noTitle))
+    check("썸네일 없음 진단", ErrorReport.status(noTitle).contains("썸네일 없음"), ErrorReport.status(noTitle))
+
+    // 껍데기 제목(로그인·리다이렉트 페이지가 준 제목)
+    val shell = reportLink("shell", title = "Threads")
+    check("껍데기 제목 진단", ErrorReport.status(shell).contains("껍데기 제목"), ErrorReport.status(shell))
+    check("껍데기 제목은 제목 미수집이 아님", !ErrorReport.status(shell).contains("제목 미수집"), ErrorReport.status(shell))
+    val domainTitle = reportLink("domain-title", title = "example.com", url = "https://example.com/a")
+    check("도메인만 제목 진단", ErrorReport.status(domainTitle).contains("도메인만 제목으로 남음"), ErrorReport.status(domainTitle))
+    val urlTitle = reportLink("url-title", title = "https://example.com/a", url = "https://example.com/a")
+    check("주소가 제목 진단", ErrorReport.status(urlTitle).contains("주소가 제목으로 남음"), ErrorReport.status(urlTitle))
+
+    // 썸네일만 없음
+    val noImage = reportLink("no-image", imageUrl = "")
+    check("썸네일만 없음 진단", ErrorReport.status(noImage) == "썸네일 없음", ErrorReport.status(noImage))
+
+    // 단축 주소가 풀리지 않은 경우
+    val shortUrl = reportLink("short", url = "https://share.google/Yg6DgrBUOQAnccj1k", title = "", imageUrl = "")
+    check("단축 주소 미해결 진단", ErrorReport.status(shortUrl).contains("단축 주소 미해결"), ErrorReport.status(shortUrl))
+    check(
+        "세 가지가 · 로 이어짐",
+        ErrorReport.status(shortUrl) == "제목 미수집 · 썸네일 없음 · 단축 주소 미해결",
+        ErrorReport.status(shortUrl),
+    )
+
+    // 단축 주소라도 진짜 주소를 찾은 링크는 문제로 보지 않는다
+    val resolvedShort = reportLink(
+        "short-resolved",
+        url = "https://share.google/Yg6DgrBUOQAnccj1k",
+        resolvedUrl = "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc",
+        title = "드디어 공개된 글",
+    )
+    check("풀린 단축 주소는 미해결 아님", !ErrorReport.status(resolvedShort).contains("단축 주소 미해결"), ErrorReport.status(resolvedShort))
+    val resolvedText = ErrorReport.build(resolvedShort, "1.8.3")
+    check(
+        "최종 주소 줄",
+        resolvedText.contains("- 최종 주소: https://www.threads.com/@choi.openai/post/Dgtx35VEdhc"),
+        resolvedText,
+    )
+    check("같은 주소면 최종 주소 줄 없음", !normalText.contains("- 최종 주소:"), normalText)
+
+    // 아직 수집을 시도하지 않은 링크
+    val never = reportLink("never", fetchedAt = 0L)
+    check("수집 안 함 표기", ErrorReport.build(never, "1.8.3").contains("- 수집: 아직 시도 안 함"))
+    val failedImage = reportLink("tried", imageUrl = "", imageTriedAt = 1_767_000_500_000L)
+    check(
+        "썸네일 재시도 실패 기록 표기",
+        ErrorReport.build(failedImage, "1.8.3").contains("썸네일 재시도 실패 기록 있음"),
+        ErrorReport.build(failedImage, "1.8.3"),
+    )
+
+    // ------------------------------------------------ 비밀값은 신고문에 남기지 않는다
+    val secretUrl = reportLink(
+        "secret",
+        url = "https://example.com/a?api_key=SECRET123&page=2&access_token=tok-999",
+        note = "메모: sk-live-ABCDEF",
+        aiSummary = "AIzaSyFAKEKEY",
+    )
+    val secretText = ErrorReport.build(secretUrl, "1.8.3")
+    check("api_key 값 가림", !secretText.contains("SECRET123"), secretText)
+    check("access_token 값 가림", !secretText.contains("tok-999"), secretText)
+    check("가린 자리 표시", secretText.contains("api_key=***") && secretText.contains("access_token=***"), secretText)
+    check("나머지 파라미터 유지", secretText.contains("page=2"), secretText)
+    check("메모는 넣지 않음", !secretText.contains("sk-live-ABCDEF"), secretText)
+    check("AI 요약은 넣지 않음", !secretText.contains("AIzaSyFAKEKEY"), secretText)
+    check("메모 머리말도 없음", !secretText.contains("메모"), secretText)
+    eq("계정 정보 지움", "https://example.com/x", ErrorReport.redactUrl("https://user:pw@example.com/x"))
+    eq("조각 유지", "https://example.com/a?token=***#top", ErrorReport.redactUrl("https://example.com/a?token=abc#top"))
+    eq("빈 주소", "", ErrorReport.redactUrl("  "))
+    check("가릴 것 없는 주소는 그대로", "https://example.com/a?page=2".let { ErrorReport.redactUrl(it) == it })
+
+    // 앱 버전을 모르면 '?'
+    check("버전 없음 표기", ErrorReport.build(normal, "  ").contains("- 앱 버전: ?"))
+
+    // 아주 긴 제목은 자른다
+    val longTitle = reportLink("long", title = "가".repeat(400))
+    val longText = ErrorReport.titleText(longTitle)
+    check("긴 제목 자르기", longText.length <= 201 && longText.endsWith("…"), "len=${longText.length}")
+}
 
 private fun runThreadsTests() {
     // ------------------------------------------------ Threads 호스트 · 글 주소

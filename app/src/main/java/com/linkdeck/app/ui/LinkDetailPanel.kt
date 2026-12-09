@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -80,6 +81,7 @@ fun LinkDetailPanel(
     onNote: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onReport: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -158,6 +160,7 @@ fun LinkDetailPanel(
                     onNote = { menuOpen = false; onNote() },
                     onCopy = { menuOpen = false; onCopy() },
                     onShare = { menuOpen = false; onShare() },
+                    onReport = { menuOpen = false; onReport() },
                     onDelete = { menuOpen = false; onDelete() },
                     onOpenExternal = { menuOpen = false; onOpenExternal() },
                 )
@@ -299,7 +302,10 @@ fun LinkDetailPanel(
         }
 
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             OutlinedButton(onClick = onCopy) {
                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(5.dp))
@@ -314,6 +320,11 @@ fun LinkDetailPanel(
                 Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(5.dp))
                 Text("메모")
+            }
+            OutlinedButton(onClick = onReport) {
+                Icon(Icons.Rounded.ReportProblem, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("오류 신고")
             }
         }
 
