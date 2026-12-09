@@ -22,8 +22,15 @@ data class Link(
     val resolvedUrl: String = "",
     val description: String = "",
     val fetchedAt: Long = 0L,
+    /** AI 가 만든 한 줄 요약 (ai_summary) */
+    val aiSummary: String = "",
+    /** AI 분류를 마지막으로 적용한 시각. 0 이면 아직 AI 로 분류하지 않음. */
+    val aiAt: Long = 0L,
 ) {
     val hasTitle: Boolean get() = title.isNotBlank()
+
+    /** 카드에 보여줄 요약: AI 요약이 있으면 그것, 없으면 페이지 설명. */
+    val summaryText: String get() = aiSummary.ifBlank { description }
 
     /** 뱃지에 쓸 이름: '출처: ○○' 로 저장된 원래 이름이 있으면 그걸 우선. */
     val badgeLabel: String get() = sourceLabel.ifBlank { source }
@@ -61,6 +68,23 @@ data class Link(
 
 /** 화면 상단 요약 숫자 */
 data class LinkCounts(val total: Int = 0, val unread: Int = 0, val favorites: Int = 0)
+
+/** AI 분류 결과를 DB 에 반영할 때 쓰는 값. */
+data class AiUpdate(
+    val id: String,
+    val category: String,
+    val tags: List<String>,
+    val summary: String,
+)
+
+/** AI 일괄 분류 대상. */
+enum class AiScope(val label: String) {
+    /** 카테고리가 '기타'이고 제목이 있는 링크 */
+    UNCLASSIFIED("미분류(기타)·제목 있는 링크"),
+
+    /** 보관함 전체 */
+    ALL("전체 링크"),
+}
 
 /** 보관함에 새로 넣을 링크 (.txt 가져오기·공유하기 공통). */
 data class NewLink(

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
@@ -96,6 +97,8 @@ fun LinkCardItem(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onNote: () -> Unit,
+    aiBusy: Boolean = false,
+    onAiClassify: () -> Unit = {},
 ) {
     val container = if (link.isRead) {
         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
@@ -180,15 +183,26 @@ fun LinkCardItem(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            if (link.description.isNotBlank()) {
+            if (link.summaryText.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
-                Text(
-                    text = link.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.Top) {
+                    if (link.aiSummary.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "AI 요약",
+                            modifier = Modifier.padding(top = 1.dp).size(12.dp),
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = link.summaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             if (link.tags.isNotEmpty()) {
@@ -239,6 +253,22 @@ fun LinkCardItem(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                IconButton(onClick = onAiClassify, enabled = !aiBusy, modifier = Modifier.size(34.dp)) {
+                    if (aiBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "AI 분류",
+                            modifier = Modifier.size(17.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 IconButton(onClick = onNote, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Edit,

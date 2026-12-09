@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<full-backup-content>
+<!--
+    구글 드라이브 등 클라우드 백업 대상.
+    - 링크 보관함(linkdeck.db)만 백업한다. <include> 를 쓰면 나머지는 자동으로 제외된다.
+    - AI API 키가 들어 있는 linkdeck_secure_prefs.xml 은 어떤 경우에도 내보내지 않는다.
+      (값은 Android Keystore 로 암호화되어 있지만, 암호문 자체도 기기 밖으로 나가지 않게 한다)
+      include 목록에 없어 이미 제외되지만, 의도를 코드에 남기려고 exclude 를 함께 둔다.
+-->
+<full-backup-content xmlns:tools="http://schemas.android.com/tools">
     <include domain="database" path="linkdeck.db" />
+    <exclude
+        domain="sharedpref"
+        path="linkdeck_secure_prefs.xml"
+        tools:ignore="FullBackupContent" />
 </full-backup-content>

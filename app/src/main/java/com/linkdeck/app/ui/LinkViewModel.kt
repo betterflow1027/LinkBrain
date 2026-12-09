@@ -5,6 +5,13 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.linkdeck.app.LinkDeckApp
+import com.linkdeck.app.data.AiBatch
+import com.linkdeck.app.data.AiClassifier
+import com.linkdeck.app.data.AiItem
+import com.linkdeck.app.data.AiProvider
+import com.linkdeck.app.data.AiScope
+import com.linkdeck.app.data.AiSecrets
+import com.linkdeck.app.data.AiUpdate
 import com.linkdeck.app.data.ClassifyRule
 import com.linkdeck.app.data.DomainState
 import com.linkdeck.app.data.ImportResult
@@ -12,18 +19,44 @@ import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkCounts
 import com.linkdeck.app.data.LinkFilter
 import com.linkdeck.app.data.LinkQuery
+import com.linkdeck.app.data.SecureKeyStore
 import com.linkdeck.app.data.TxtParser
 import com.linkdeck.app.data.UpdateManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class AutoFetchProgress(val done: Int, val total: Int)
+
+/** AI 자동 분류 설정 화면 상태. API 키 원문은 여기 담지 않는다(마스킹 요약만). */
+data class AiSettingsState(
+    val provider: AiProvider = AiProvider.GEMINI,
+    val model: String = AiProvider.GEMINI.defaultModel,
+    val hasKey: Boolean = false,
+    val mask: String = "",
+    val autoClassify: Boolean = false,
+    val testing: Boolean = false,
+    val testMessage: String? = null,
+    val testOk: Boolean = false,
+)
+
+/** AI 일괄 분류 진행 상황. */
+data class AiProgress(
+    val done: Int,
+    val total: Int,
+    val note: String?,
+    val scope: AiScope,
+)
 
 data class ShareSheet(val link: Link, val alreadySaved: Boolean)
 
@@ -54,6 +87,9 @@ data class UiState(
     val autoFetch: AutoFetchProgress? = null,
     val importing: Boolean = false,
     val reclassifying: Boolean = false,
+    val aiSettings: AiSettingsState = AiSettingsState(),
+    val aiProgress: AiProgress? = null,
+    val aiBusyIds: Set<String> = emptySet(),
     val importSummary: ImportSummary? = null,
     val updateInfo: UpdateManager.UpdateInfo? = null,
     val updateChecking: Boolean = false,
@@ -72,13 +108,19 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = (application as LinkDeckApp).repository
     private val updates = UpdateManager(application)
+    private val keys = SecureKeyStore(application)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var searchJob: Job? = null
     private var autoFetchJob: Job? = null
+    private var aiJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            val ai = withContext(Dispatchers.IO) { readAiSettings() }
+            _state.update { it.copy(aiSettings = ai) }
+        }
         viewModelScope.launch { bootstrap() }
     }
 
@@ -240,6 +282,308 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ------------------------------------------------------------ AI 자동 분류
+
+    private fun readAiSettings(): AiSettingsState {
+        val provider = keys.provider
+        return AiSettingsState(
+            provider = provider,
+            model = keys.model(provider),
+            hasKey = keys.hasKey(provider),
+            mask = keys.mask(provider),
+            autoClassify = keys.autoClassify,
+        )
+    }
+
+    /** 설정 시트를 열 때 저장된 설정을 다시 읽는다. */
+    fun loadAiSettings() {
+        viewModelScope.launch {
+            val ai = withContext(Dispatchers.IO) { readAiSettings() }
+            _state.update { it.copy(aiSettings = ai) }
+        }
+    }
+
+    fun selectAiProvider(provider: AiProvider) {
+        viewModelScope.launch {
+            keys.provider = provider
+            val ai = withContext(Dispatchers.IO) { readAiSettings() }
+            _state.update { it.copy(aiSettings = ai.copy(testMessage = null, testOk = false)) }
+        }
+    }
+
+    fun setAiModel(model: String) {
+        val provider = _state.value.aiSettings.provider
+        val value = model.trim().take(64)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { keys.setModel(provider, value) }
+            _state.update {
+                it.copy(
+                    aiSettings = it.aiSettings.copy(
+                        model = value.ifBlank { provider.defaultModel },
+                        testMessage = null,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 입력받은 키를 Keystore 로 암호화해 저장한다. 원문은 상태에 담지 않는다. */
+    fun saveAiKey(rawKey: String) {
+        val provider = _state.value.aiSettings.provider
+        val key = rawKey.trim()
+        if (key.isEmpty()) return
+        viewModelScope.launch {
+            val mask = withContext(Dispatchers.IO) { keys.saveKey(provider, key) }
+            if (mask == null) {
+                _state.update { it.copy(message = "API 키를 저장하지 못했어요. 다시 시도해 주세요") }
+            } else {
+                _state.update {
+                    it.copy(
+                        aiSettings = it.aiSettings.copy(hasKey = true, mask = mask, testMessage = null, testOk = false),
+                        message = "${provider.label} API 키를 암호화해 저장했어요",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteAiKey() {
+        val provider = _state.value.aiSettings.provider
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                keys.deleteKey(provider)
+                keys.autoClassify = false
+            }
+            _state.update {
+                it.copy(
+                    aiSettings = it.aiSettings.copy(
+                        hasKey = false,
+                        mask = "",
+                        autoClassify = false,
+                        testMessage = null,
+                        testOk = false,
+                    ),
+                    message = "${provider.label} API 키를 삭제했어요",
+                )
+            }
+        }
+    }
+
+    fun setAiAutoClassify(enabled: Boolean) {
+        if (enabled && !_state.value.aiSettings.hasKey) {
+            _state.update { it.copy(message = "먼저 API 키를 저장해 주세요") }
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { keys.autoClassify = enabled }
+            _state.update {
+                it.copy(
+                    aiSettings = it.aiSettings.copy(autoClassify = enabled),
+                    message = if (enabled) "새 링크를 가져오면 AI 가 자동으로 분류해요" else "자동 AI 분류를 껐어요",
+                )
+            }
+        }
+    }
+
+    /** 저장하지 않은 입력 키(draft)로도 확인할 수 있는 연결 테스트. */
+    fun testAiConnection(draftKey: String?) {
+        val settings = _state.value.aiSettings
+        if (settings.testing) return
+        viewModelScope.launch {
+            val key = draftKey?.trim()?.takeIf { it.isNotEmpty() }
+                ?: withContext(Dispatchers.IO) { keys.readKey(settings.provider) }
+            if (key == null) {
+                _state.update {
+                    it.copy(aiSettings = it.aiSettings.copy(testMessage = "먼저 API 키를 입력하거나 저장해 주세요", testOk = false))
+                }
+                return@launch
+            }
+            _state.update { it.copy(aiSettings = it.aiSettings.copy(testing = true, testMessage = null)) }
+            val result = try {
+                repository.testAiConnection(settings.provider, settings.model, key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                AiSecrets.sanitize(t.message ?: "연결에 실패했어요", key)
+            }
+            _state.update {
+                it.copy(
+                    aiSettings = it.aiSettings.copy(
+                        testing = false,
+                        testMessage = result,
+                        testOk = result.startsWith("연결 성공"),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 카드 하나만 AI 로 분류한다. */
+    fun classifyOne(link: Link) {
+        val settings = _state.value.aiSettings
+        if (!settings.hasKey) {
+            _state.update { it.copy(message = "메뉴 → AI 자동 분류 설정에서 API 키를 먼저 등록해 주세요") }
+            return
+        }
+        if (link.id in _state.value.aiBusyIds) return
+        if (_state.value.aiProgress != null) {
+            _state.update { it.copy(message = "AI 일괄 분류가 진행 중이에요") }
+            return
+        }
+        viewModelScope.launch {
+            val key = withContext(Dispatchers.IO) { keys.readKey(settings.provider) }
+            if (key == null) {
+                _state.update { it.copy(message = "저장된 API 키를 읽지 못했어요. 다시 등록해 주세요") }
+                return@launch
+            }
+            _state.update { it.copy(aiBusyIds = it.aiBusyIds + link.id) }
+            try {
+                val item = AiItem(1, link.title, link.openUrl, link.domainLabel, link.category)
+                val results = repository.classifyChunk(settings.provider, settings.model, key, listOf(item))
+                val first = results.firstOrNull { it.index == 1 }
+                if (first == null) {
+                    _state.update { it.copy(message = "AI 가 분류 결과를 주지 않았어요") }
+                } else {
+                    repository.applyAiResults(
+                        listOf(AiUpdate(link.id, first.category, first.tags, first.summary)),
+                    )
+                    refresh()
+                    _state.update { it.copy(message = "AI 분류: ${first.category}") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(message = AiSecrets.sanitize(t.message ?: "AI 분류에 실패했어요", key)) }
+            } finally {
+                _state.update { it.copy(aiBusyIds = it.aiBusyIds - link.id) }
+            }
+        }
+    }
+
+    /** 미분류(기타) 링크 또는 전체를 20건씩 묶어 AI 로 분류한다. 도중에 중단할 수 있다. */
+    fun classifyBatch(scope: AiScope, silent: Boolean = false) {
+        if (aiJob?.isActive == true) return
+        val settings = _state.value.aiSettings
+        if (!settings.hasKey) {
+            _state.update { it.copy(message = "메뉴 → AI 자동 분류 설정에서 API 키를 먼저 등록해 주세요") }
+            return
+        }
+        aiJob = viewModelScope.launch {
+            try {
+                runAiBatch(scope, settings, silent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(aiProgress = null, message = "AI 분류를 마치지 못했어요: " + (t.message ?: "알 수 없는 오류"))
+                }
+            }
+        }
+    }
+
+    fun stopAiBatch() {
+        val job = aiJob
+        aiJob = null
+        job?.cancel()
+        _state.update { it.copy(aiProgress = null) }
+        viewModelScope.launch {
+            refresh()
+            _state.update { it.copy(message = "AI 분류를 중단했어요") }
+        }
+    }
+
+    private suspend fun runAiBatch(scope: AiScope, settings: AiSettingsState, silent: Boolean) {
+        val key = withContext(Dispatchers.IO) { keys.readKey(settings.provider) }
+        if (key == null) {
+            _state.update { it.copy(message = "저장된 API 키를 읽지 못했어요. 다시 등록해 주세요") }
+            return
+        }
+        val targets = repository.aiCandidates(scope)
+        if (targets.isEmpty()) {
+            if (!silent) {
+                _state.update {
+                    it.copy(
+                        message = if (scope == AiScope.UNCLASSIFIED) "AI 로 분류할 미분류 링크가 없어요" else "보관함이 비어 있어요",
+                    )
+                }
+            }
+            return
+        }
+
+        _state.update { it.copy(aiProgress = AiProgress(0, targets.size, null, scope)) }
+        var done = 0
+        var failed = 0
+        var lastError: String? = null
+        try {
+            for (chunk in targets.chunked(AiBatch.BATCH_SIZE)) {
+                currentCoroutineContext().ensureActive()
+                val items = chunk.mapIndexed { index, link ->
+                    AiItem(
+                        index = index + 1,
+                        title = link.title,
+                        url = link.openUrl,
+                        domain = link.domainLabel,
+                        category = link.category,
+                    )
+                }
+                try {
+                    val results = repository.classifyChunk(
+                        provider = settings.provider,
+                        model = settings.model,
+                        apiKey = key,
+                        items = items,
+                        onRetry = { note ->
+                            _state.update { it.copy(aiProgress = it.aiProgress?.copy(note = note)) }
+                        },
+                    )
+                    val updates = results.mapNotNull { result ->
+                        chunk.getOrNull(result.index - 1)?.let { link ->
+                            AiUpdate(link.id, result.category, result.tags, result.summary)
+                        }
+                    }
+                    if (updates.isNotEmpty()) repository.applyAiResults(updates)
+                    done += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    failed += chunk.size
+                    lastError = AiSecrets.sanitize(t.message ?: "AI 분류에 실패했어요", key)
+                    // 키·모델 문제는 다음 묶음도 똑같이 실패하므로 바로 멈춘다.
+                    if (t is AiClassifier.AiException && t.status in AUTH_FAILURE_CODES) break
+                }
+                _state.update {
+                    it.copy(aiProgress = it.aiProgress?.copy(done = done, note = null))
+                }
+                refresh()
+            }
+        } finally {
+            _state.update { it.copy(aiProgress = null) }
+        }
+
+        refresh()
+        val message = aiResultMessage(done, failed, lastError)
+        _state.update {
+            it.copy(
+                message = if (silent && done == 0 && failed == 0) it.message else message,
+            )
+        }
+    }
+
+    private fun aiResultMessage(done: Int, failed: Int, lastError: String?): String = when {
+        done == 0 && failed > 0 -> "AI 분류에 실패했어요: " + (lastError ?: "알 수 없는 오류")
+        failed > 0 -> "링크 ${done}개를 AI 로 분류했어요 (${failed}개 실패: ${lastError.orEmpty()})"
+        done > 0 -> "링크 ${done}개를 AI 로 분류했어요"
+        else -> "AI 로 분류할 링크가 없어요"
+    }
+
+    /** 자동 AI 분류가 켜져 있으면 새로 들어온 링크를 조용히 분류한다. */
+    private fun maybeAutoClassify() {
+        val settings = _state.value.aiSettings
+        if (!settings.autoClassify || !settings.hasKey) return
+        if (aiJob?.isActive == true || _state.value.aiProgress != null) return
+        classifyBatch(AiScope.UNCLASSIFIED, silent = true)
+    }
+
     // ------------------------------------------------------------ 업데이트
 
     fun checkForUpdate(silent: Boolean = false) {
@@ -376,6 +720,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                     message = if (success > 0) "제목 ${success}개를 새로 불러왔어요" else null,
                 )
             }
+            maybeAutoClassify()
         }
     }
 
@@ -461,6 +806,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+            maybeAutoClassify()
         }
     }
 
@@ -535,5 +881,10 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
             if (TxtParser.looksLikeConversation(text)) return true
             return URL_RE.findAll(text).map { it.value.lowercase() }.distinct().count() >= 2
         }
+    }
+
+    companion object {
+        /** 다시 시도해도 같은 결과인 응답 코드(키·모델 문제) */
+        private val AUTH_FAILURE_CODES = setOf(400, 401, 403, 404)
     }
 }

@@ -1,9 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<data-extraction-rules>
+<!--
+    Android 12+ 백업·기기 이전 규칙.
+    - 링크 보관함(linkdeck.db)만 옮긴다.
+    - AI API 키가 든 linkdeck_secure_prefs.xml 은 클라우드 백업과 기기 이전 모두에서 제외한다.
+      include 목록에 없어 이미 제외되지만, 의도를 코드에 남기려고 exclude 를 함께 둔다.
+-->
+<data-extraction-rules xmlns:tools="http://schemas.android.com/tools">
     <cloud-backup>
         <include domain="database" path="linkdeck.db" />
+        <exclude
+            domain="sharedpref"
+            path="linkdeck_secure_prefs.xml"
+            tools:ignore="FullBackupContent" />
     </cloud-backup>
     <device-transfer>
         <include domain="database" path="linkdeck.db" />
+        <exclude
+            domain="sharedpref"
+            path="linkdeck_secure_prefs.xml"
+            tools:ignore="FullBackupContent" />
     </device-transfer>
 </data-extraction-rules>

@@ -35,6 +35,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 resolved_url TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
                 fetched_at INTEGER NOT NULL DEFAULT 0,
+                ai_summary TEXT NOT NULL DEFAULT '',
+                ai_at INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -65,6 +67,12 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             db.execSQL("DROP TABLE IF EXISTS $TABLE")
             db.execSQL("DROP TABLE IF EXISTS $RULE_TABLE")
             onCreate(db)
+            return
+        }
+        // v3(1.2.0): AI 분류 요약·분류 시각을 링크에 함께 저장한다.
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE $TABLE ADD COLUMN ai_summary TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE $TABLE ADD COLUMN ai_at INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -183,6 +191,19 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
     fun all(): List<Link> = readableDatabase.rawQuery(
         "SELECT * FROM $TABLE ORDER BY timestamp DESC, id DESC", null
     ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
+
+    /** AI 분류 대상 목록(최신순). */
+    fun aiCandidates(scope: AiScope): List<Link> {
+        val sql = when (scope) {
+            AiScope.UNCLASSIFIED ->
+                "SELECT * FROM $TABLE WHERE category = '기타' AND TRIM(title) <> '' ORDER BY timestamp DESC, id DESC"
+            AiScope.ALL ->
+                "SELECT * FROM $TABLE ORDER BY timestamp DESC, id DESC"
+        }
+        return readableDatabase.rawQuery(sql, null).use { c ->
+            buildList { while (c.moveToNext()) add(c.toLink()) }
+        }
+    }
 
     // ---------------------------------------------------------------- 쓰기
 
@@ -320,6 +341,37 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         return items.size
     }
 
+    /**
+     * AI 분류 결과(카테고리·태그·한 줄 요약)를 한 번에 반영한다.
+     * 링크 하나가 실패해도 나머지는 그대로 저장되도록 트랜잭션으로 묶는다.
+     */
+    fun applyAiResults(items: List<AiUpdate>, now: Long = System.currentTimeMillis()): Int {
+        if (items.isEmpty()) return 0
+        val db = writableDatabase
+        var changed = 0
+        db.beginTransaction()
+        try {
+            for (item in items) {
+                val cv = ContentValues().apply {
+                    put("category", item.category)
+                    put("tags", item.tags.joinToString(","))
+                    put("ai_summary", item.summary.take(200))
+                    put("ai_at", now)
+                }
+                changed += db.update(TABLE, cv, "id = ?", arrayOf(item.id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return changed
+    }
+
+    /** AI 로 아직 분류하지 않은 링크 수(진행률·안내용). */
+    fun unclassifiedCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM $TABLE WHERE category = '기타' AND TRIM(title) <> ''", null
+    ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
     fun markFetched(id: String) {
         writableDatabase.execSQL(
             "UPDATE $TABLE SET fetched_at = ? WHERE id = ? AND fetched_at = 0",
@@ -421,12 +473,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             resolvedUrl = str("resolved_url"),
             description = str("description"),
             fetchedAt = getLong(getColumnIndexOrThrow("fetched_at")),
+            aiSummary = str("ai_summary"),
+            aiAt = getLong(getColumnIndexOrThrow("ai_at")),
         )
     }
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
         const val TABLE = "links"
         const val RULE_TABLE = "classify_rules"
     }

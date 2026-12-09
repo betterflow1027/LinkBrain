@@ -130,6 +130,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     var domainSheetOpen by remember { mutableStateOf(false) }
     var rulesSheetOpen by remember { mutableStateOf(false) }
+    var aiSheetOpen by remember { mutableStateOf(false) }
     var builderOpen by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(ValuePicker.None) }
@@ -261,6 +262,15 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                     menuOpen = false
                                     viewModel.loadRules()
                                     rulesSheetOpen = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("AI 자동 분류 설정") },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.loadAiSettings()
+                                    aiSheetOpen = true
                                 },
                             )
                             DropdownMenuItem(
@@ -402,6 +412,9 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                 if (autoFetch != null) {
                     FetchBanner(progress = autoFetch, onStop = viewModel::stopAutoFetch)
                 }
+                state.aiProgress?.let { progress ->
+                    AiProgressBanner(progress = progress, onStop = viewModel::stopAiBatch)
+                }
                 if (state.importing) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
                 }
@@ -428,10 +441,12 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                             LinkCardItem(
                                 link = link,
                                 fetching = link.id in state.fetchingIds,
+                                aiBusy = link.id in state.aiBusyIds,
                                 onOpen = { openLink(link) },
                                 onToggleFavorite = { viewModel.toggleFavorite(link) },
                                 onToggleRead = { viewModel.toggleRead(link) },
                                 onFetch = { viewModel.fetchOne(link) },
+                                onAiClassify = { viewModel.classifyOne(link) },
                                 onCopy = { copy(link.openUrl) },
                                 onShare = { share(link) },
                                 onNote = { noteTarget = link },
@@ -461,6 +476,22 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
             onDelete = viewModel::deleteRule,
             onReclassify = viewModel::reclassifyAll,
             onDismiss = { rulesSheetOpen = false },
+        )
+    }
+
+    if (aiSheetOpen) {
+        AiSettingsSheet(
+            settings = state.aiSettings,
+            progress = state.aiProgress,
+            onSelectProvider = viewModel::selectAiProvider,
+            onModelChange = viewModel::setAiModel,
+            onSaveKey = viewModel::saveAiKey,
+            onDeleteKey = viewModel::deleteAiKey,
+            onTest = viewModel::testAiConnection,
+            onToggleAuto = viewModel::setAiAutoClassify,
+            onRun = { scope -> viewModel.classifyBatch(scope) },
+            onStop = viewModel::stopAiBatch,
+            onDismiss = { aiSheetOpen = false },
         )
     }
 

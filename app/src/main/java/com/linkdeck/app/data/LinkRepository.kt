@@ -39,6 +39,7 @@ class LinkRepository(context: Context) {
     private val db = LinkDatabase(appContext)
     private val resolver = MetadataResolver(appContext)
     private val history = SearchHistory(appContext)
+    private val ai = AiClassifier()
     private val io = Dispatchers.IO
 
     data class FetchResult(val link: Link?, val success: Boolean)
@@ -97,7 +98,7 @@ class LinkRepository(context: Context) {
         db.rules()
     }
 
-    /** 저장된 모든 링크를 지금의 규칙으로 다시 분류한다. */
+    /** 저장된 링크를 지금의 규칙으로 다시 분류한다. */
     suspend fun reclassifyAll(): Int = withContext(io) {
         val rules = db.rules()
         val items = db.all().map { link ->
@@ -113,6 +114,36 @@ class LinkRepository(context: Context) {
         }
         db.updateClassifications(items)
     }
+
+    // ------------------------------------------------------------ AI 분류
+
+    suspend fun aiCandidates(scope: AiScope): List<Link> = withContext(io) { db.aiCandidates(scope) }
+
+    suspend fun unclassifiedCount(): Int = withContext(io) { db.unclassifiedCount() }
+
+    suspend fun applyAiResults(updates: List<AiUpdate>): Int = withContext(io) { db.applyAiResults(updates) }
+
+    /** 한 묶음(최대 [AiBatch.BATCH_SIZE]건)을 AI 로 분류한다. 네트워크 작업이라 IO 로 넘긴다. */
+    suspend fun classifyChunk(
+        provider: AiProvider,
+        model: String,
+        apiKey: String,
+        items: List<AiItem>,
+        onRetry: ((String) -> Unit)? = null,
+    ): List<AiResult> = withContext(io) {
+        ai.classifyChunk(
+            provider = provider,
+            model = model,
+            apiKey = apiKey,
+            items = items,
+            allowedCategories = Classifier.CATEGORIES,
+            onRetry = onRetry,
+        )
+    }
+
+    suspend fun testAiConnection(provider: AiProvider, model: String, apiKey: String): String =
+        withContext(io) { ai.testConnection(provider, model, apiKey) }
+
 
     // ------------------------------------------------------------ 공유하기
 
