@@ -64,6 +64,38 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/*" />
             </intent-filter>
+
+            <!--
+                카카오톡 등 일부 앱은 .txt 파일을 */* (또는 application/txt) 처럼
+                포괄 MIME 타입으로 공유한다. 위의 text/* 필터로는 목록에 뜨지 않으므로
+                포괄 타입도 받아 어떤 앱이 보내든 공유 목록에 항상 뜨게 한다.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
+            <!-- '다른 앱으로 열기' 로 .txt 파일을 LinkDeck 으로 열기 (content:// · file://) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="text/plain" />
+                <data android:scheme="content" android:mimeType="text/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" android:mimeType="text/plain" />
+                <data android:scheme="file" android:mimeType="text/*" />
+            </intent-filter>
         </activity>
 
         <!-- 내려받은 업데이트 APK 를 설치 화면에 넘겨 주기 위한 FileProvider -->

@@ -22,7 +22,7 @@
 | 정렬 | 최신순 ↔ 오래된순 |
 | 카드 | 출처 배지, 날짜, 제목, URL, 태그, 즐겨찾기·읽음·메모 |
 | .txt 가져오기 | 상단 📂 또는 메뉴. 대화 내보내기 형식과 일반 링크 목록을 모두 파싱 |
-| 공유하기 수신 | 링크 텍스트, 여러 링크가 담긴 텍스트, `.txt` 파일(EXTRA_STREAM/clipData, 여러 개)을 받아 임포트 |
+| 공유하기 수신 | 링크 텍스트, 여러 링크가 담긴 텍스트, `.txt` 파일(EXTRA_STREAM/clipData, 여러 개)을 받아 임포트. 카카오톡 등이 보내는 포괄 MIME(`*/*`)도 받고, '다른 앱으로 열기'(`ACTION_VIEW`, content://·file://)로도 열림 |
 | 제목 채우기 | 카드의 **정보 가져오기**, 상단 ✨(30~40개씩, 앱이 열려 있는 동안) |
 | 재분류 | 설정 시트의 **[기존 링크 일괄 재분류]** |
 | 내보내기 | 전체 보관함을 JSON 으로 저장 (SAF) |
@@ -68,7 +68,7 @@
 
 ```
 app/src/main/java/com/linkdeck/app/
-├── MainActivity.kt              # Compose 진입점, ACTION_SEND(텍스트/파일) 수신, Custom Tabs
+├── MainActivity.kt              # Compose 진입점, ACTION_SEND/ACTION_VIEW(텍스트/파일) 수신, Custom Tabs
 ├── LinkDeckApp.kt               # Application (Repository 싱글턴)
 ├── data/
 │   ├── Link.kt                  # 모델, 조회 조건, 도메인 상태
@@ -104,10 +104,11 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 
 릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
-현재 버전: `versionName 1.1.0`, `versionCode 2`.
+현재 버전: `versionName 1.1.1`, `versionCode 3`.
 
 ## 알려진 한계
 
 - 링크 제목 수집은 대상 사이트 응답에 의존합니다. 로그인·자바스크립트·봇 차단 페이지는 제목이 비어 있을 수 있습니다(그 경우 `fetched_at` 만 기록해 같은 링크를 반복 요청하지 않습니다).
 - 1.0.0 에서는 첫 실행 때 앱에 들어 있던 시드 데이터가 보관함을 채웠습니다. 1.1.0 은 보관함을 비우고 새 스키마로 시작합니다(업그레이드 시 이전 보관함은 초기화됩니다).
 - 1.0.0~1.1.0 초기 배포는 디버그 키로 서명했습니다. 1.1.0 릴리스 APK 부터는 전용 릴리스 키로 서명하므로, 디버그 키로 설치한 앱 위에는 덮어쓰기 업데이트가 되지 않습니다(한 번 삭제 후 재설치 필요).
+- 1.1.1 은 카카오톡에서 `.txt` 파일을 공유했을 때 LinkDeck 이 공유 목록에 뜨지 않던 문제를 고쳤습니다. `ACTION_SEND`/`SEND_MULTIPLE` 에 `*/*` 필터를, '다른 앱으로 열기'용 `ACTION_VIEW`(content://·file://, `text/*`) 필터를 추가했습니다.

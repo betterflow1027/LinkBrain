@@ -43,20 +43,23 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 다른 앱의 '공유하기 → LinkDeck' 으로 들어온 내용을 받는다.
+     * 다른 앱의 '공유하기 → LinkDeck' 또는 '.txt 를 LinkDeck 으로 열기' 로 들어온 내용을 받는다.
      *  - 텍스트: EXTRA_TEXT(또는 HTML). 한 링크면 저장, 여러 링크/대화 형식이면 통째로 임포트.
-     *  - 파일: EXTRA_STREAM / clipData 의 .txt 파일을 읽어 같은 파서로 임포트.
+     *  - 파일: EXTRA_STREAM / clipData / ACTION_VIEW 의 data URI 에 담긴 .txt 파일을 읽어 같은 파서로 임포트.
      */
     private fun handleShareIntent(intent: Intent?) {
-        val action = intent?.action
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        if (intent == null) return
+        val action = intent.action
+        val isShare = action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE
+        val viewUri = if (action == Intent.ACTION_VIEW) intent.data?.takeIf { isDocumentUri(it) } else null
+        if (!isShare && viewUri == null) return
 
         val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val htmlText = intent.getStringExtra(Intent.EXTRA_HTML_TEXT).orEmpty()
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
         val payload = text.ifBlank { htmlText }
 
-        val streamUris = collectStreamUris(intent)
+        val streamUris = collectStreamUris(intent, viewUri)
         val textUris = streamUris.filter { isTextLike(it) }
         if (payload.isBlank() && textUris.isEmpty()) {
             if (streamUris.isNotEmpty()) viewModel.showMessage("텍스트 파일(.txt)만 가져올 수 있어요")
@@ -75,8 +78,9 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun collectStreamUris(intent: Intent): List<Uri> {
+    private fun collectStreamUris(intent: Intent, viewUri: Uri? = null): List<Uri> {
         val result = LinkedHashSet<Uri>()
+        viewUri?.let { result.add(it) }
         intent.clipData?.let { clip ->
             for (i in 0 until clip.itemCount) {
                 clip.getItemAt(i).uri?.let { result.add(it) }
@@ -101,15 +105,27 @@ class MainActivity : ComponentActivity() {
         }
     }.getOrNull()
 
-    /** 텍스트로 읽어 볼 만한 파일인지 (MIME 타입 또는 확장자). */
+    /** content:// · file:// 처럼 파일을 가리키는 URI 인지. (ACTION_VIEW 로 열려 온 경우) */
+    private fun isDocumentUri(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        return scheme == "content" || scheme == "file"
+    }
+
+    private fun fileName(uri: Uri): String =
+        (displayName(uri) ?: uri.lastPathSegment).orEmpty().lowercase()
+
+    /**
+     * 텍스트로 읽어 볼 만한 파일인지 (MIME 타입 또는 확장자).
+     * 카카오톡·파일 관리자는 .txt 를 모든 형식(all), application/txt,
+     * application/octet-stream, 또는 MIME 없이 보내는 경우가 있어 확장자로도 판별한다.
+     */
     private fun isTextLike(uri: Uri): Boolean {
-        val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+        val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty().trim().lowercase()
         if (mime.startsWith("text/")) return true
-        if (mime == "application/octet-stream" || mime == "application/txt" || mime == "application/x-empty") {
-            return true
-        }
-        val name = displayName(uri)?.lowercase().orEmpty()
-        return TEXT_EXTENSIONS.any { name.endsWith(it) }
+        if (mime in GENERIC_TEXT_MIME_TYPES) return true
+        // MIME 이 비었거나 */* 로 오는 경우에는 파일 이름의 확장자로 판단한다.
+        val name = fileName(uri)
+        return name.isNotBlank() && TEXT_EXTENSIONS.any { name.endsWith(it) }
     }
 
     /** Chrome Custom Tabs 로 열고, 실패하면 기본 브라우저로 넘긴다. */
@@ -130,6 +146,12 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val KEY_LAST_SHARE = "last_share_signature"
+        private val GENERIC_TEXT_MIME_TYPES = setOf(
+            "*/*",
+            "application/octet-stream",
+            "application/txt",
+            "application/x-empty",
+        )
         private val TEXT_EXTENSIONS = listOf(".txt", ".md", ".csv", ".log", ".tsv", ".text")
     }
 }
