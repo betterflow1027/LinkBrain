@@ -103,6 +103,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linkdeck.app.data.Classifier
 import com.linkdeck.app.data.DomainState
@@ -111,6 +112,7 @@ import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkFilter
 import com.linkdeck.app.data.UpdateManager
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -215,6 +217,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
         }
     }
 
+    /** 내보낸 파일을 캐시에 쓰고 FileProvider 로 다른 앱에 넘긴다. 긴 목록도 Binder 한도에 걸리지 않는다. */
     fun shareExport(format: ExportFormat, currentOnly: Boolean) {
         exportSheetOpen = false
         scope.launch {
@@ -223,10 +226,28 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                 viewModel.showMessage("내보내기에 실패했어요")
                 return@launch
             }
+            val written = runCatching {
+                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                val file = File(dir, "linkdeck-${viewModel.fileStamp()}.${format.ext}")
+                file.writeText(body, Charsets.UTF_8)
+                file
+            }.getOrNull()
+            if (written == null) {
+                viewModel.showMessage("공유할 파일을 만들지 못했어요")
+                return@launch
+            }
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", written)
+            }.getOrNull()
+            if (uri == null) {
+                viewModel.showMessage("공유할 파일을 준비하지 못했어요")
+                return@launch
+            }
             val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
+                type = format.mime
+                putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, "LinkDeck ${format.label}")
-                putExtra(Intent.EXTRA_TEXT, body)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             runCatching { context.startActivity(Intent.createChooser(send, "${format.label} 공유")) }
                 .onFailure { viewModel.showMessage("공유할 앱을 열지 못했어요") }

@@ -2,4 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 앱 안에서 내려받은 새 버전 APK 를 설치 화면에 넘길 때 쓰는 경로 -->
     <cache-path name="updates" path="updates/" />
+    <!-- 내보내기 파일을 다른 앱으로 공유할 때 쓰는 경로 -->
+    <cache-path name="exports" path="exports/" />
 </paths>
