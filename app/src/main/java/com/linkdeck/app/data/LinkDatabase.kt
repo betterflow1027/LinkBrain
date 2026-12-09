@@ -390,20 +390,17 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
      * `fetched_at`/`image_tried_at` 에 남은 실패 기록이 수동 재시도를 막지 않게 한다.
      */
     fun resetUncollected(): Int {
-        val db = writableDatabase
-        val titles = db.update(
+        val values = ContentValues().apply {
+            put("fetched_at", 0)
+            put("image_tried_at", 0)
+        }
+        // 한 번의 UPDATE 로 세어, 제목과 썸네일이 둘 다 빈 링크를 두 번 세지 않는다.
+        return writableDatabase.update(
             TABLE,
-            ContentValues().apply { put("fetched_at", 0) },
-            "TRIM(title) = ''",
+            values,
+            "TRIM(title) = '' OR TRIM(image_url) = ''",
             null,
         )
-        val images = db.update(
-            TABLE,
-            ContentValues().apply { put("image_tried_at", 0) },
-            "TRIM(image_url) = ''",
-            null,
-        )
-        return titles + images
     }
 
     fun all(): List<Link> = readableDatabase.rawQuery(
