@@ -7,6 +7,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -30,11 +32,19 @@ class WebViewResolver(private val context: Context) {
         val imageUrl: String,
     )
 
+    /**
+     * 앱을 열 때 여러 링크를 동시에 받아 오므로 WebView 는 한 번에 하나씩만 만든다.
+     * (40건 묶음에서 WebView 6개가 동시에 뜨면 저사양 폰에서 메모리가 버티지 못한다.)
+     */
+    private val gate = Mutex()
+
     /** [url] 을 열어 결과를 돌려준다. 끝내지 못하면 null. */
     suspend fun resolve(url: String, timeoutMs: Long = TIMEOUT_MS): Result? =
         withContext(Dispatchers.Main) {
-            withTimeoutOrNull(timeoutMs) {
-                runCatching { load(url) }.getOrNull()
+            gate.withLock {
+                withTimeoutOrNull(timeoutMs) {
+                    runCatching { load(url) }.getOrNull()
+                }
             }
         }
 
