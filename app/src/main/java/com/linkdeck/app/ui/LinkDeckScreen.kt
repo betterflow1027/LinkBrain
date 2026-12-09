@@ -148,6 +148,11 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
     var pendingExport by remember { mutableStateOf<Pair<ExportFormat, Boolean>?>(null) }
     val searchFocus = remember { FocusRequester() }
 
+    // 검색창이 화면에 붙은 뒤에 포커스를 준다(열자마자 입력 가능).
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) runCatching { searchFocus.requestFocus() }
+    }
+
     LaunchedEffect(state.query) {
         if (state.query != queryField.text) {
             queryField = TextFieldValue(state.query, TextRange(state.query.length))
