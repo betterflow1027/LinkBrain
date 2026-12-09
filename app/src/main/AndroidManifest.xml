@@ -96,6 +96,15 @@
                 <data android:scheme="file" android:mimeType="text/plain" />
                 <data android:scheme="file" android:mimeType="text/*" />
             </intent-filter>
+
+            <!-- '다른 앱으로 열기' 로 LinkDeck .json 백업 복원 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="application/json" />
+                <data android:scheme="file" android:mimeType="application/json" />
+            </intent-filter>
         </activity>
 
         <!-- 내려받은 업데이트 APK 를 설치 화면에 넘겨 주기 위한 FileProvider -->

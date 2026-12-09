@@ -32,3 +32,6 @@ replay_pid*.log
 
 # Kotlin
 .kotlin/
+
+# 로컬 테스트 하네스 산출물
+tests/build/

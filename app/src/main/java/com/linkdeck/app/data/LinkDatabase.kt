@@ -37,6 +37,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 fetched_at INTEGER NOT NULL DEFAULT 0,
                 ai_summary TEXT NOT NULL DEFAULT '',
                 ai_at INTEGER NOT NULL DEFAULT 0,
+                summary_kind TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -73,6 +74,10 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE $TABLE ADD COLUMN ai_summary TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE $TABLE ADD COLUMN ai_at INTEGER NOT NULL DEFAULT 0")
+        }
+        // v4(1.3.0): 요약 종류(AI 분류 / 유튜브 핵심 요약)를 구분해 카드·상세에서 다르게 보여준다.
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE $TABLE ADD COLUMN summary_kind TEXT NOT NULL DEFAULT ''")
         }
     }
 
@@ -357,6 +362,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                     put("tags", item.tags.joinToString(","))
                     put("ai_summary", item.summary.take(200))
                     put("ai_at", now)
+                    put("summary_kind", "ai")
                 }
                 changed += db.update(TABLE, cv, "id = ?", arrayOf(item.id))
             }
@@ -365,6 +371,68 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             db.endTransaction()
         }
         return changed
+    }
+
+    /**
+     * 유튜브 핵심 요약(핵심 5줄 + 주요 포인트)을 저장한다. 여러 줄을 그대로 보관한다.
+     */
+    fun setYoutubeSummary(id: String, summary: String, now: Long = System.currentTimeMillis()) {
+        val cv = ContentValues().apply {
+            put("ai_summary", summary.take(2_000))
+            put("ai_at", now)
+            put("summary_kind", "youtube")
+        }
+        writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id))
+    }
+
+    /**
+     * JSON 백업 복원. 같은 URL 은 건너뛰고, 나머지는 태그·요약·메모·즐겨찾기·읽음 상태까지 그대로 넣는다.
+     */
+    fun insertRestored(items: List<BackupLink>): RestoreResult {
+        if (items.isEmpty()) return RestoreResult()
+        val db = writableDatabase
+        var added = 0
+        db.beginTransaction()
+        try {
+            for (item in items) {
+                val now = System.currentTimeMillis()
+                val url = item.url.trim()
+                if (url.isEmpty()) continue
+                val domain = item.domain.ifBlank { UrlUtils.domainOf(url) }
+                val timestamp = item.timestamp.ifBlank { item.date + " 00:00" }
+                val cv = ContentValues().apply {
+                    put("id", "ld-" + UUID.randomUUID().toString().replace("-", "").take(12))
+                    put("url", url)
+                    put("date", (if (item.date.isNotBlank()) item.date else timestamp).take(10))
+                    put("timestamp", timestamp)
+                    put("title", item.title.take(300))
+                    put("source", item.source.ifBlank { UrlUtils.sourceFromUrl(url) })
+                    put("category", item.category.ifBlank { "기타" })
+                    put("domain", domain)
+                    put("source_label", item.sourceLabel)
+                    put("tags", item.tags.joinToString(","))
+                    put("note", item.note.take(1000))
+                    put("is_favorite", if (item.isFavorite) 1 else 0)
+                    put("is_read", if (item.isRead) 1 else 0)
+                    put("resolved_url", item.resolvedUrl)
+                    put("description", item.description.take(500))
+                    put("ai_summary", item.aiSummary.take(2_000))
+                    put("ai_at", if (item.aiSummary.isNotBlank()) now else 0L)
+                    put("summary_kind", if (item.aiSummary.isBlank()) "" else item.summaryKind)
+                    put(
+                        "fetched_at",
+                        if (item.title.isNotBlank() || item.description.isNotBlank()) now else 0L,
+                    )
+                    put("created_at", now)
+                }
+                val row = db.insertWithOnConflict(TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                if (row != -1L) added++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return RestoreResult(added = added, skipped = items.size - added, found = items.size)
     }
 
     /** AI 로 아직 분류하지 않은 링크 수(진행률·안내용). */
@@ -475,12 +543,13 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             fetchedAt = getLong(getColumnIndexOrThrow("fetched_at")),
             aiSummary = str("ai_summary"),
             aiAt = getLong(getColumnIndexOrThrow("ai_at")),
+            summaryKind = str("summary_kind"),
         )
     }
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 3
+        const val DB_VERSION = 4
         const val TABLE = "links"
         const val RULE_TABLE = "classify_rules"
     }

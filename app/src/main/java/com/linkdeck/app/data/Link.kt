@@ -26,11 +26,24 @@ data class Link(
     val aiSummary: String = "",
     /** AI 분류를 마지막으로 적용한 시각. 0 이면 아직 AI 로 분류하지 않음. */
     val aiAt: Long = 0L,
+    /** ai_summary 의 종류: ""(없음) · "ai"(AI 분류 요약) · "youtube"(유튜브 핵심 요약) */
+    val summaryKind: String = "",
 ) {
     val hasTitle: Boolean get() = title.isNotBlank()
 
     /** 카드에 보여줄 요약: AI 요약이 있으면 그것, 없으면 페이지 설명. */
     val summaryText: String get() = aiSummary.ifBlank { description }
+
+    /** 카드 3줄에 넣을 한 줄 요약. 여러 줄 유튜브 요약은 첫 문장만 남긴다. */
+    val summaryOneLine: String
+        get() = summaryText
+            .replace(Regex("\\s+"), " ")
+            .removePrefix("[핵심] ")
+            .trim()
+
+    val isYouTubeSummary: Boolean get() = summaryKind == "youtube"
+
+    val isYouTube: Boolean get() = YouTubeUrl.isYouTube(openUrl)
 
     /** 뱃지에 쓸 이름: '출처: ○○' 로 저장된 원래 이름이 있으면 그걸 우선. */
     val badgeLabel: String get() = sourceLabel.ifBlank { source }

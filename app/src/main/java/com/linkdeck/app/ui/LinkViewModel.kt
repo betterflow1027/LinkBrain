@@ -14,6 +14,7 @@ import com.linkdeck.app.data.AiSecrets
 import com.linkdeck.app.data.AiUpdate
 import com.linkdeck.app.data.ClassifyRule
 import com.linkdeck.app.data.DomainState
+import com.linkdeck.app.data.ExportFormat
 import com.linkdeck.app.data.ImportResult
 import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkCounts
@@ -60,13 +61,14 @@ data class AiProgress(
 
 data class ShareSheet(val link: Link, val alreadySaved: Boolean)
 
-/** .txt 가져오기 결과 요약 */
+/** .txt·JSON 가져오기 결과 요약 */
 data class ImportSummary(
     val added: Int,
     val duplicates: Int,
     val found: Int,
     val conversationFormat: Boolean,
     val label: String? = null,
+    val backupFormat: Boolean = false,
 )
 
 data class UiState(
@@ -90,6 +92,7 @@ data class UiState(
     val aiSettings: AiSettingsState = AiSettingsState(),
     val aiProgress: AiProgress? = null,
     val aiBusyIds: Set<String> = emptySet(),
+    val ytBusyIds: Set<String> = emptySet(),
     val importSummary: ImportSummary? = null,
     val updateInfo: UpdateManager.UpdateInfo? = null,
     val updateChecking: Boolean = false,
@@ -460,6 +463,43 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 유튜브 링크 하나의 핵심 요약을 만든다.
+     * 자막을 받아 AI 로 요약하고, 자막이 없으면 Gemini 키일 때만 영상 자체를 분석한다.
+     */
+    fun summarizeYoutube(link: Link) {
+        val settings = _state.value.aiSettings
+        if (!settings.hasKey) {
+            _state.update { it.copy(message = "유튜브 요약에는 AI 키가 필요해요. 메뉴 → AI 자동 분류 설정에서 등록해 주세요") }
+            return
+        }
+        if (link.id in _state.value.ytBusyIds) return
+        viewModelScope.launch {
+            val key = withContext(Dispatchers.IO) { keys.readKey(settings.provider) }
+            if (key == null) {
+                _state.update { it.copy(message = "저장된 API 키를 읽지 못했어요. 다시 등록해 주세요") }
+                return@launch
+            }
+            _state.update { it.copy(ytBusyIds = it.ytBusyIds + link.id) }
+            try {
+                val result = repository.summarizeYoutube(link, settings.provider, settings.model, key)
+                refresh()
+                val via = when {
+                    result.via == "gemini-video" -> "자막 없이 Gemini 가 영상을 직접 분석했어요"
+                    result.language.isNotBlank() -> "자막(${result.language}) ${result.transcriptChars}자로 요약했어요"
+                    else -> "자막으로 요약했어요"
+                }
+                _state.update { it.copy(message = "유튜브 핵심 요약을 저장했어요 · $via") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(message = AiSecrets.sanitize(t.message ?: "유튜브 요약에 실패했어요", key)) }
+            } finally {
+                _state.update { it.copy(ytBusyIds = it.ytBusyIds - link.id) }
+            }
+        }
+    }
+
     /** 미분류(기타) 링크 또는 전체를 20건씩 묶어 AI 로 분류한다. 도중에 중단할 수 있다. */
     fun classifyBatch(scope: AiScope, silent: Boolean = false) {
         if (aiJob?.isActive == true) return
@@ -825,6 +865,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                     found = result.urlCount,
                     conversationFormat = result.conversationFormat,
                     label = label,
+                    backupFormat = result.backupFormat,
                 ),
             )
         }
@@ -863,7 +904,24 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun buildExportJson(): String = repository.exportJson()
+    /** 내보낼 링크: 현재 필터/검색 결과 또는 보관함 전체. */
+    suspend fun exportLinks(currentOnly: Boolean): List<Link> =
+        if (currentOnly) _state.value.links else repository.query(LinkQuery())
+
+    /** 형식별 내보내기 본문. JSON 은 백업(복원용), TXT·Markdown 은 사람이 읽는 목록. */
+    suspend fun buildExport(format: ExportFormat, currentOnly: Boolean): String {
+        val links = exportLinks(currentOnly)
+        return when (format) {
+            ExportFormat.JSON -> repository.exportBackupJson(links)
+            ExportFormat.TXT -> repository.exportText(links)
+            ExportFormat.MARKDOWN -> repository.exportMarkdown(links)
+        }
+    }
+
+    /** 파일 이름에 쓸 시각 (예: 20261209-1402). */
+    fun fileStamp(): String = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.KOREA).format(java.util.Date())
+
+    suspend fun buildExportJson(): String = repository.exportBackupJson(repository.query(LinkQuery()))
 
     fun consumeMessage() {
         _state.update { it.copy(message = null) }

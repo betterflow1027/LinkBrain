@@ -230,6 +230,110 @@ object AiRequests {
         }
     }
 
+    /**
+     * 요약처럼 JSON 이 아닌 자유 텍스트를 받을 때 쓰는 요청.
+     * [build] 와 같은 봉투지만 JSON 출력 강제(responseMimeType/response_format)를 끈다.
+     */
+    fun buildText(
+        provider: AiProvider,
+        model: String,
+        apiKey: String,
+        system: String,
+        user: String,
+        maxTokens: Int = 1400,
+    ): HttpRequest {
+        val modelId = model.trim().ifBlank { provider.defaultModel }
+        return when (provider) {
+            AiProvider.GEMINI -> HttpRequest(
+                url = "$GEMINI_URL/$modelId:generateContent",
+                headers = mapOf(
+                    "x-goog-api-key" to apiKey,
+                    "Content-Type" to JSON_MEDIA,
+                ),
+                body = buildString {
+                    append("{\"systemInstruction\":{\"parts\":[{\"text\":")
+                    append(jsonString(system))
+                    append("}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":")
+                    append(jsonString(user))
+                    append("}]}],\"generationConfig\":{\"temperature\":0.3,\"maxOutputTokens\":")
+                    append(maxTokens)
+                    append("}}")
+                },
+            )
+
+            AiProvider.OPENAI -> HttpRequest(
+                url = OPENAI_URL,
+                headers = mapOf(
+                    "Authorization" to "Bearer $apiKey",
+                    "Content-Type" to JSON_MEDIA,
+                ),
+                body = buildString {
+                    append("{\"model\":")
+                    append(jsonString(modelId))
+                    append(",\"temperature\":0.3,\"max_tokens\":")
+                    append(maxTokens)
+                    append(",\"messages\":[")
+                    append("{\"role\":\"system\",\"content\":")
+                    append(jsonString(system))
+                    append("},{\"role\":\"user\",\"content\":")
+                    append(jsonString(user))
+                    append("}]}")
+                },
+            )
+
+            AiProvider.CLAUDE -> HttpRequest(
+                url = CLAUDE_URL,
+                headers = mapOf(
+                    "x-api-key" to apiKey,
+                    "anthropic-version" to ANTHROPIC_VERSION,
+                    "Content-Type" to JSON_MEDIA,
+                ),
+                body = buildString {
+                    append("{\"model\":")
+                    append(jsonString(modelId))
+                    append(",\"max_tokens\":")
+                    append(maxTokens)
+                    append(",\"temperature\":0.3,\"system\":")
+                    append(jsonString(system))
+                    append(",\"messages\":[{\"role\":\"user\",\"content\":")
+                    append(jsonString(user))
+                    append("}]}")
+                },
+            )
+        }
+    }
+
+    /**
+     * Gemini 의 유튜브 URL 직접 분석. 자막을 받지 못한 영상의 폴백으로만 쓴다.
+     * 공개 영상 URL 을 file_data 로 넘기면 Gemini 가 영상 자체를 읽는다.
+     */
+    fun geminiVideoAnalysis(
+        model: String,
+        apiKey: String,
+        videoUrl: String,
+        prompt: String,
+        maxTokens: Int = 1400,
+    ): HttpRequest {
+        val modelId = model.trim().ifBlank { AiProvider.GEMINI.defaultModel }
+        return HttpRequest(
+            url = "${GEMINI_URL}/${modelId.removePrefix("models/")}:generateContent",
+            headers = mapOf(
+                "x-goog-api-key" to apiKey,
+                "Content-Type" to JSON_MEDIA,
+            ),
+            body = buildString {
+                append("{\"contents\":[{\"role\":\"user\",\"parts\":[")
+                append("{\"file_data\":{\"file_uri\":")
+                append(jsonString(videoUrl))
+                append("}},{\"text\":")
+                append(jsonString(prompt))
+                append("}]}],\"generationConfig\":{\"temperature\":0.3,\"maxOutputTokens\":")
+                append(maxTokens)
+                append("}}")
+            },
+        )
+    }
+
     private const val JSON_MEDIA = "application/json; charset=utf-8"
 
     /** JSON 문자열 값으로 안전하게 넣기 위한 이스케이프. */
@@ -281,133 +385,6 @@ object AiRetry {
         val seconds = text.toDoubleOrNull() ?: return null
         if (seconds <= 0) return null
         return (seconds * 1000).toLong()
-    }
-}
-
-/**
- * 의존성 없는 최소 JSON 파서(org.json 은 안드로이드 전용이라 JVM 테스트에서 쓸 수 없다).
- * 객체는 `Map<String, Any?>`, 배열은 `List<Any?>`, 숫자는 `Double` 로 돌려준다.
- */
-internal object MiniJson {
-
-    fun parse(text: String): Any? = runCatching { Parser(text).parseValue() }.getOrNull()
-
-    /** 객체에서 문자열 값 꺼내기. */
-    fun str(map: Map<*, *>, key: String): String? = map[key] as? String
-
-    private class Parser(private val s: String) {
-        private var i = 0
-
-        fun parseValue(): Any? {
-            skipWhitespace()
-            require(i < s.length) { "빈 JSON" }
-            return when (val c = s[i]) {
-                '{' -> parseObject()
-                '[' -> parseArray()
-                '"' -> parseString()
-                't' -> literal("true", true)
-                'f' -> literal("false", false)
-                'n' -> literal("null", null)
-                else -> if (c == '-' || c.isDigit()) parseNumber() else error('"'.toString())
-            }
-        }
-
-        private fun parseObject(): Map<String, Any?> {
-            expect('{')
-            val map = LinkedHashMap<String, Any?>()
-            skipWhitespace()
-            if (peek() == '}') { i++; return map }
-            while (true) {
-                skipWhitespace()
-                val key = parseString()
-                skipWhitespace()
-                expect(':')
-                map[key] = parseValue()
-                skipWhitespace()
-                when (peek()) {
-                    ',' -> { i++ }
-                    '}' -> { i++; return map }
-                    else -> error("객체 구분자 오류")
-                }
-            }
-        }
-
-        private fun parseArray(): List<Any?> {
-            expect('[')
-            val list = ArrayList<Any?>()
-            skipWhitespace()
-            if (peek() == ']') { i++; return list }
-            while (true) {
-                list.add(parseValue())
-                skipWhitespace()
-                when (peek()) {
-                    ',' -> { i++ }
-                    ']' -> { i++; return list }
-                    else -> error("배열 구분자 오류")
-                }
-            }
-        }
-
-        private fun parseString(): String {
-            expect('"')
-            val sb = StringBuilder()
-            while (i < s.length) {
-                val c = s[i++]
-                when (c) {
-                    '"' -> return sb.toString()
-                    '\\' -> {
-                        require(i < s.length) { "이스케이프 오류" }
-                        when (val e = s[i++]) {
-                            '"' -> sb.append('"')
-                            '\\' -> sb.append('\\')
-                            '/' -> sb.append('/')
-                            'b' -> sb.append('\b')
-                            'f' -> sb.append('\u000C')
-                            'n' -> sb.append('\n')
-                            'r' -> sb.append('\r')
-                            't' -> sb.append('\t')
-                            'u' -> {
-                                require(i + 4 <= s.length) { "유니코드 이스케이프 오류" }
-                                val hex = s.substring(i, i + 4)
-                                i += 4
-                                sb.append((hex.toIntOrNull(16) ?: 0).toChar())
-                            }
-                            else -> error("알 수 없는 이스케이프: $e")
-                        }
-                    }
-                    else -> sb.append(c)
-                }
-            }
-            error("문자열이 닫히지 않음")
-        }
-
-        private fun parseNumber(): Double {
-            val start = i
-            if (peek() == '-') i++
-            while (i < s.length && (s[i].isDigit() || s[i] == '.' || s[i] == 'e' || s[i] == 'E' ||
-                    s[i] == '+' || s[i] == '-')
-            ) {
-                i++
-            }
-            return s.substring(start, i).toDoubleOrNull() ?: error("숫자 오류")
-        }
-
-        private fun literal(word: String, value: Any?): Any? {
-            require(s.startsWith(word, i)) { "리터럴 오류" }
-            i += word.length
-            return value
-        }
-
-        private fun skipWhitespace() {
-            while (i < s.length && s[i].isWhitespace()) i++
-        }
-
-        private fun peek(): Char = if (i < s.length) s[i] else '\u0000'
-
-        private fun expect(c: Char) {
-            require(peek() == c) { "'$c' 가 필요함" }
-            i++
-        }
     }
 }
 

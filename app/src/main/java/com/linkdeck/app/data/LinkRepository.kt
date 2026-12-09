@@ -26,6 +26,8 @@ data class ImportResult(
     val duplicates: Int = 0,
     /** 대화 내보내기 형식이었는지 */
     val conversationFormat: Boolean = false,
+    /** LinkDeck JSON 백업 파일을 복원했는지 */
+    val backupFormat: Boolean = false,
     /** 파일을 읽지 못했을 때의 안내 문구 */
     val error: String? = null,
 ) {
@@ -40,6 +42,7 @@ class LinkRepository(context: Context) {
     private val resolver = MetadataResolver(appContext)
     private val history = SearchHistory(appContext)
     private val ai = AiClassifier()
+    private val youtube = YouTubeSummarizer()
     private val io = Dispatchers.IO
 
     data class FetchResult(val link: Link?, val success: Boolean)
@@ -144,6 +147,51 @@ class LinkRepository(context: Context) {
     suspend fun testAiConnection(provider: AiProvider, model: String, apiKey: String): String =
         withContext(io) { ai.testConnection(provider, model, apiKey) }
 
+    // ------------------------------------------------------------ 유튜브 핵심 요약
+
+    /** 유튜브 자막(또는 Gemini 영상 분석)으로 핵심 5줄 + 포인트를 받아 DB 에 저장한다. */
+    suspend fun summarizeYoutube(
+        link: Link,
+        provider: AiProvider,
+        model: String,
+        apiKey: String,
+    ): YouTubeSummary = withContext(io) {
+        val result = youtube.summarize(
+            provider = provider,
+            model = model,
+            apiKey = apiKey,
+            videoUrl = link.openUrl,
+            fallbackTitle = link.title,
+        )
+        db.setYoutubeSummary(link.id, result.summary)
+        result
+    }
+
+    suspend fun setYoutubeSummary(id: String, summary: String) = withContext(io) {
+        db.setYoutubeSummary(id, summary)
+    }
+
+    // ------------------------------------------------------------ 내보내기 / 백업
+
+    /** 선택한 링크를 JSON 백업 문자열로. API 키·AI 설정은 포함하지 않는다. */
+    suspend fun exportBackupJson(links: List<Link>): String = withContext(io) {
+        BackupFormat.toJson(links)
+    }
+
+    suspend fun exportText(links: List<Link>): String = withContext(io) {
+        BackupFormat.toText(links)
+    }
+
+    suspend fun exportMarkdown(links: List<Link>): String = withContext(io) {
+        BackupFormat.toMarkdown(links)
+    }
+
+    /** JSON 백업 복원. 백업 형식이 아니면 null. */
+    suspend fun restoreBackup(text: String): RestoreResult? = withContext(io) {
+        val items = BackupFormat.parse(text) ?: return@withContext null
+        db.insertRestored(items)
+    }
+
 
     // ------------------------------------------------------------ 공유하기
 
@@ -203,6 +251,7 @@ class LinkRepository(context: Context) {
         var unique = 0
         var added = 0
         var conversation = false
+        var backup = false
         var error: String? = null
         for (uri in uris) {
             val text = readText(uri)
@@ -216,6 +265,7 @@ class LinkRepository(context: Context) {
             unique += result.uniqueCount
             added += result.added
             conversation = conversation || result.conversationFormat
+            backup = backup || result.backupFormat
             if (result.error != null) error = error ?: result.error
         }
         ImportResult(
@@ -224,12 +274,27 @@ class LinkRepository(context: Context) {
             added = added,
             duplicates = (urlCount - added).coerceAtLeast(0),
             conversationFormat = conversation,
+            backupFormat = backup,
             error = if (urlCount == 0) error else null,
         )
     }
 
-    /** 이미 읽어 들인 텍스트에서 링크를 뽑아 보관함에 넣는다. */
+    /**
+     * 이미 읽어 들인 텍스트에서 링크를 뽑아 보관함에 넣는다.
+     * LinkDeck JSON 백업이면 태그·요약·메모·즐겨찾기·읽음까지 되살린다(중복 URL 스킵).
+     */
     suspend fun importText(text: String): ImportResult = withContext(io) {
+        val backup = BackupFormat.parse(text)
+        if (backup != null) {
+            val restored = db.insertRestored(backup)
+            return@withContext ImportResult(
+                urlCount = restored.found,
+                uniqueCount = restored.found,
+                added = restored.added,
+                duplicates = restored.skipped.coerceAtLeast(0),
+                backupFormat = true,
+            )
+        }
         val parsed = TxtParser.parse(text, System.currentTimeMillis())
         if (parsed.links.isEmpty()) {
             return@withContext ImportResult(

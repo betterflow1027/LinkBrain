@@ -1,34 +1,45 @@
 package com.linkdeck.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,8 +47,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.linkdeck.app.data.Link
-import com.linkdeck.app.data.UrlUtils
-import com.linkdeck.app.data.formatShortDate
 
 private val BadgePalette = listOf(
     Color(0xFF0E9F6E), Color(0xFFE53935), Color(0xFF6D5AE6), Color(0xFF3B82F6),
@@ -66,6 +75,7 @@ fun sourceColor(label: String): Color {
     }
 }
 
+/** 출처 뱃지(다른 시트에서 사용). */
 @Composable
 fun SourceBadge(label: String, modifier: Modifier = Modifier) {
     val color = sourceColor(label)
@@ -86,71 +96,130 @@ fun SourceBadge(label: String, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * 컴팩트 링크 카드.
+ *
+ * 하단 4버튼 바를 없애고 우측 상단 `⋮` 메뉴로 접었다.
+ * 1줄: 컬러 도트 + 출처·도메인·날짜 + `★ ✓ ⋮`
+ * 2줄: 제목(최대 2줄)
+ * 3줄: 요약 1줄(있으면) + 태그
+ */
 @Composable
-fun LinkCardItem(
+fun CompactLinkCard(
     link: Link,
+    selected: Boolean,
     fetching: Boolean,
-    onOpen: () -> Unit,
+    aiBusy: Boolean,
+    ytBusy: Boolean,
+    onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleRead: () -> Unit,
     onFetch: () -> Unit,
+    onAiClassify: () -> Unit,
+    onYoutubeSummary: () -> Unit,
+    onNote: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
-    onNote: () -> Unit,
-    aiBusy: Boolean = false,
-    onAiClassify: () -> Unit = {},
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val container = if (link.isRead) {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
-    } else {
-        MaterialTheme.colorScheme.surface
+    var menuOpen by remember(link.id) { mutableStateOf(false) }
+    val accent = MaterialTheme.colorScheme.primary
+    val container = when {
+        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+        link.isRead -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.surface
     }
 
-    Card(
-        onClick = onOpen,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = container),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (link.isRead) 0.dp else 1.dp),
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) Modifier.border(1.5.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+                else Modifier,
+            ),
+        shape = RoundedCornerShape(14.dp),
+        color = container,
+        tonalElevation = if (link.isRead) 0.dp else 1.dp,
     ) {
-        Column(modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)) {
+        Column(modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 7.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SourceBadge(label = link.badgeLabel)
-                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(sourceColor(link.badgeLabel), CircleShape),
+                )
+                Spacer(Modifier.width(7.dp))
                 Text(
-                    text = formatShortDate(link.timestamp),
+                    text = buildString {
+                        append(link.badgeLabel.ifBlank { link.source })
+                        if (link.domainLabel.isNotBlank() && link.domainLabel != link.badgeLabel) {
+                            append(" · ")
+                            append(link.domainLabel)
+                        }
+                        if (link.shortDate.isNotBlank()) {
+                            append(" · ")
+                            append(link.shortDate.takeLast(5))
+                        }
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                if (link.note.isNotBlank()) {
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "메모 있음",
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onToggleFavorite, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onToggleFavorite, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = if (link.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                         contentDescription = if (link.isFavorite) "즐겨찾기 해제" else "즐겨찾기",
-                        tint = if (link.isFavorite) Color(0xFFF5A623) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
+                        tint = if (link.isFavorite) Color(0xFFF5A623) else MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(17.dp),
                     )
                 }
-                IconButton(onClick = onToggleRead, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onToggleRead, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = if (link.isRead) Icons.Rounded.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                         contentDescription = if (link.isRead) "읽지 않음으로" else "읽음으로",
-                        tint = if (link.isRead) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(20.dp),
+                        tint = if (link.isRead) accent else MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
+                        if (fetching || aiBusy || ytBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = accent,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "카드 메뉴",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    CardMenu(
+                        expanded = menuOpen,
+                        onDismiss = { menuOpen = false },
+                        isYoutube = link.isYouTube,
+                        hasSummary = link.summaryText.isNotBlank(),
+                        busy = fetching || aiBusy || ytBusy,
+                        onFetch = { menuOpen = false; onFetch() },
+                        onAiClassify = { menuOpen = false; onAiClassify() },
+                        onYoutubeSummary = { menuOpen = false; onYoutubeSummary() },
+                        onNote = { menuOpen = false; onNote() },
+                        onCopy = { menuOpen = false; onCopy() },
+                        onShare = { menuOpen = false; onShare() },
+                        onDelete = { menuOpen = false; onDelete() },
                     )
                 }
             }
 
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.width(1.dp))
 
             if (link.hasTitle) {
                 Text(
@@ -159,141 +228,127 @@ fun LinkCardItem(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    color = if (link.isRead) {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                 )
             } else {
                 Text(
-                    text = "제목 없음",
+                    text = "제목 없음 · ⋮ 에서 정보 가져오기",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "“정보 가져오기”를 누르면 제목과 설명을 채워요",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = UrlUtils.prettyUrl(link.openUrl),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            if (link.summaryText.isNotBlank()) {
-                Spacer(Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.Top) {
-                    if (link.aiSummary.isNotBlank()) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "AI 요약",
-                            modifier = Modifier.padding(top = 1.dp).size(12.dp),
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    Text(
-                        text = link.summaryText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            if (link.tags.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = link.tagLine(4),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            if (link.note.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(10.dp),
+            val summary = link.summaryOneLine
+            if (summary.isNotBlank() || link.tags.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.padding(top = 1.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = link.notePreview(),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
-            ) {
-                TextButton(onClick = onFetch, enabled = !fetching) {
-                    if (fetching) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("불러오는 중", style = MaterialTheme.typography.labelMedium)
-                    } else {
-                        Text(
-                            text = if (link.hasTitle) "다시 가져오기" else "정보 가져오기",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onAiClassify, enabled = !aiBusy, modifier = Modifier.size(34.dp)) {
-                    if (aiBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    } else {
+                    if (summary.isNotBlank()) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "AI 분류",
-                            modifier = Modifier.size(17.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = if (link.isYouTubeSummary) Icons.Rounded.PlayArrow else Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = accent.copy(alpha = 0.75f),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (link.tags.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = link.tagLine(2),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
                         )
                     }
-                }
-                IconButton(onClick = onNote, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "메모",
-                        modifier = Modifier.size(17.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = onCopy, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "주소 복사",
-                        modifier = Modifier.size(17.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = onShare, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = "공유",
-                        modifier = Modifier.size(17.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }
+    }
+}
+
+/** 카드·상세에서 함께 쓰는 `⋮` 메뉴. */
+@Composable
+fun CardMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    isYoutube: Boolean,
+    hasSummary: Boolean,
+    busy: Boolean,
+    onFetch: () -> Unit,
+    onAiClassify: () -> Unit,
+    onYoutubeSummary: () -> Unit,
+    onNote: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(if (hasSummary) "정보 다시 가져오기" else "정보 가져오기") },
+            leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            enabled = !busy,
+            onClick = onFetch,
+        )
+        DropdownMenuItem(
+            text = { Text("AI 분류") },
+            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            enabled = !busy,
+            onClick = onAiClassify,
+        )
+        if (isYoutube) {
+            DropdownMenuItem(
+                text = { Text("유튜브 핵심 요약") },
+                leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                enabled = !busy,
+                onClick = onYoutubeSummary,
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("메모") },
+            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = onNote,
+        )
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("주소 복사") },
+            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = onCopy,
+        )
+        DropdownMenuItem(
+            text = { Text("공유") },
+            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = onShare,
+        )
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("삭제", color = MaterialTheme.colorScheme.error) },
+            leadingIcon = {
+                Icon(
+                    Icons.Rounded.Delete,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            onClick = onDelete,
+        )
     }
 }

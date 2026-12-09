@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
         val streamUris = collectStreamUris(intent, viewUri)
         val textUris = streamUris.filter { isTextLike(it) }
         if (payload.isBlank() && textUris.isEmpty()) {
-            if (streamUris.isNotEmpty()) viewModel.showMessage("텍스트 파일(.txt)만 가져올 수 있어요")
+            if (streamUris.isNotEmpty()) viewModel.showMessage("텍스트(.txt) 또는 LinkDeck 백업(.json) 파일을 가져올 수 있어요")
             return
         }
 
@@ -150,8 +150,9 @@ class MainActivity : ComponentActivity() {
             "*/*",
             "application/octet-stream",
             "application/txt",
+            "application/json",
             "application/x-empty",
         )
-        private val TEXT_EXTENSIONS = listOf(".txt", ".md", ".csv", ".log", ".tsv", ".text")
+        private val TEXT_EXTENSIONS = listOf(".txt", ".md", ".csv", ".log", ".tsv", ".text", ".json")
     }
 }
