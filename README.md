@@ -232,7 +232,7 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 ```
 
 안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`PlaylistRss.kt`·`UrlUtils.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 269개 검사가 통과합니다.
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 274개 검사가 통과합니다.
 
 ## 알려진 한계
 

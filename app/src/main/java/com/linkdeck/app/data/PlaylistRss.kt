@@ -139,8 +139,18 @@ object PlaylistRss {
         val feedTitle = clean(TITLE.find(outside)?.groupValues?.getOrNull(1))
         return PlaylistFeed(
             title = feedTitle,
-            videos = entries.mapNotNull { entry(it.groupValues[1]) },
+            videos = dedupe(entries.mapNotNull { entry(it.groupValues[1]) }),
         )
+    }
+
+    /**
+     * 같은 영상이 두 번 들어 있는 피드에서 처음 것만 남긴다(순서 유지).
+     * 보관함 쪽에서도 `url` UNIQUE 로 한 번 더 걸러지지만, 한 번의 저장 묶음에 같은 주소를 넣지 않는다.
+     */
+    fun dedupe(videos: List<PlaylistVideo>): List<PlaylistVideo> {
+        if (videos.size < 2) return videos
+        val seen = HashSet<String>(videos.size)
+        return videos.filter { seen.add(it.videoId) }
     }
 
     /** `<entry>` 하나를 영상으로. videoId 가 없으면 null. */

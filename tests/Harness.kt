@@ -954,6 +954,18 @@ fun main() {
     eq("시각: 알 수 없음", "", PlaylistRss.stamp("어제", java.time.ZoneId.of("Asia/Seoul")))
     eq("시각: 빈 값", "", PlaylistRss.stamp(""))
 
+    // ---------------------------------------------------------------- 중복 제거
+    val dup = listOf(
+        PlaylistVideo("aaaaaaa1111", "https://youtu.be/aaaaaaa1111", "첫 번째", "채널", "", ""),
+        PlaylistVideo("bbbbbbb2222", "https://youtu.be/bbbbbbb2222", "다른 영상", "채널", "", ""),
+        PlaylistVideo("aaaaaaa1111", "https://youtu.be/aaaaaaa1111", "같은 영상 다시", "채널", "", ""),
+    )
+    eq("중복: 같은 영상은 한 번만", 2, PlaylistRss.dedupe(dup).size)
+    eq("중복: 먼저 나온 것 유지", "첫 번째", PlaylistRss.dedupe(dup).first().title)
+    eq("중복: 순서 유지", listOf("aaaaaaa1111", "bbbbbbb2222"), PlaylistRss.dedupe(dup).map { it.videoId })
+    eq("중복: 빈 목록", 0, PlaylistRss.dedupe(emptyList()).size)
+    eq("중복: 하나뿐이면 그대로", 1, PlaylistRss.dedupe(dup.take(1)).size)
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)

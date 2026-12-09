@@ -34,7 +34,7 @@
 
 ### 확인
 
-- JVM 테스트 **269개 통과** (`tests/run-tests.sh`, 1.5.0 의 230개 + 신규 39개). 재생목록 주소/ID 해석(모바일·music.youtube·`&amp;list=`·문장 속 주소·`list=` 없음), RSS 해석(한국어·CDATA·`&amp;`·썸네일 대체·alternate 링크·videoId 없는 항목 건너뛰기·빈 재생목록·HTML 거부), 발행 시각 변환(UTC→KST, `Z`, 잘못된 값)을 검사합니다.
+- JVM 테스트 **274개 통과** (`tests/run-tests.sh`, 1.5.0 의 230개 + 신규 44개). 재생목록 주소/ID 해석(모바일·music.youtube·`&amp;list=`·문장 속 주소·`list=` 없음), RSS 해석(한국어·CDATA·`&amp;`·썸네일 대체·alternate 링크·videoId 없는 항목 건너뛰기·빈 재생목록·HTML 거부), 발행 시각 변환(UTC→KST, `Z`, 잘못된 값), 중복 영상 제거를 검사합니다.
 - 실제 유튜브 피드(`UU_x5XG1OV2P6uZZ5FSM9Ttw`, 영상 15개)로도 파싱을 확인했습니다.
 - `versionCode 9`, `versionName 1.6.0`. 1.1.0 이후와 같은 릴리스 키(`b22d42e6…`)로 서명해 기존 앱 위에 업데이트로 올라갑니다.
 
