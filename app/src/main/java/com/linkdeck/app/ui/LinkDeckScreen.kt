@@ -93,6 +93,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -1019,28 +1022,30 @@ private fun FilterTabsRow(
 @Composable
 private fun UnderlineTab(label: String, selected: Boolean, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
+    // 가로 스크롤 안이라 fillMaxWidth() 는 폭을 못 잡는다. 대신 탭이 실제로 잰 폭만큼
+    // 아래쪽에 2.5dp 선을 직접 그린다(탭 글자 폭 + 좌우 여백).
     Column(
         modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .drawBehind {
+                if (selected) {
+                    val thickness = 2.5.dp.toPx()
+                    drawRect(
+                        color = accent,
+                        topLeft = Offset(0f, size.height - thickness),
+                        size = Size(size.width, thickness),
+                    )
+                }
+            }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(top = 11.dp, bottom = 8.dp),
             fontSize = 13.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
-        )
-        Box(
-            modifier = Modifier
-                .height(2.5.dp)
-                .fillMaxWidth()
-                .background(
-                    if (selected) accent else Color.Transparent,
-                    RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp),
-                ),
         )
     }
 }

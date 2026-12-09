@@ -220,8 +220,9 @@ fun SlimLinkRow(
                     AiPill(if (link.isYouTubeSummary) "YT" else "AI")
                 }
                 val tags = link.tags.take(2)
+                Spacer(Modifier.width(6.dp))
                 if (tags.isNotEmpty()) {
-                    Spacer(Modifier.width(6.dp))
+                    // 태그가 남는 폭을 채우고(넘치면 …), 아이콘은 줄 오른쪽에 붙는다.
                     Text(
                         text = tags.joinToString(" ") { "#$it" },
                         fontSize = 11.5.sp,
@@ -229,10 +230,11 @@ fun SlimLinkRow(
                         color = MaterialTheme.colorScheme.secondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.weight(1f),
                     )
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
-                Spacer(Modifier.weight(1f))
                 SlimIcon(
                     onClick = onToggleFavorite,
                     description = if (link.isFavorite) "즐겨찾기 해제" else "즐겨찾기",
