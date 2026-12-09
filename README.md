@@ -1,0 +1,110 @@
+# LinkDeck
+
+흩어진 링크를 한곳에 모으는 안드로이드 앱입니다. **빈 보관함에서 시작**해, `.txt` 파일을 가져오거나 다른 앱에서 '공유하기'로 보낸 링크를 차곡차곡 쌓고, 자동 분류·도메인 필터·검색 연산자로 다시 찾아 씁니다. 저장소 이름은 LinkBrain 입니다.
+
+- 앱 안에 미리 들어 있는 데이터는 없습니다. 처음 열면 0건이고, 가져온 것만 남습니다.
+- 가져오기·공유·분류·검색은 모두 폰 안에서 처리합니다. 링크 목록은 어디로도 보내지 않습니다(제목 수집용 HTTP 요청 제외).
+- 앱 안에서 새 버전을 확인하고 내려받아 바로 설치할 수 있습니다.
+
+## 화면과 기능
+
+| 기능 | 설명 |
+| --- | --- |
+| 요약 바 | 전체 / 안 읽음 / 즐겨찾기 수. 누르면 그 조건으로 필터 |
+| 검색 | 제목·URL·도메인·출처·태그·메모·설명 실시간 검색(220ms 디바운스) + 아래 연산자 |
+| 검색 연산자 | `site:` `-site:` `cat:` `-cat:` `is:unread` `is:read` `is:star` `-is:star` `"정확한 문구"` `OR` `-단어` |
+| 빠른 입력 바 | 검색창에 포커스하면 나타나는 연산자 칩. `site:`/`cat:` 은 보유 도메인·카테고리 목록이 바로 떠서 한 번에 완성 |
+| 검색 빌더 | 검색창 옆 🎛️ 아이콘. 키보드 없이 도메인·카테고리·상태·OR/제외어를 탭으로 고르고 [적용] |
+| 최근 검색 | 마지막 5개를 저장해 포커스 시 원탭으로 다시 불러오기 |
+| 필터 칩 | 전체·즐겨찾기·안 읽음 + 출처 + 카테고리 |
+| 도메인 필터 | 상위 도메인 칩을 탭할 때마다 기본 → `+ 포함`(초록) → `- 제외`(빨강) → 해제. **[도메인 전체]** 시트에서 모든 도메인을 링크 수와 함께 한눈에 토글 |
+| 자동 분류 | 도메인/경로 규칙 + 제목·설명 키워드로 카테고리와 세부 태그를 정하고, 사용자 규칙이 있으면 그것으로 덮어씀 |
+| 정렬 | 최신순 ↔ 오래된순 |
+| 카드 | 출처 배지, 날짜, 제목, URL, 태그, 즐겨찾기·읽음·메모 |
+| .txt 가져오기 | 상단 📂 또는 메뉴. 대화 내보내기 형식과 일반 링크 목록을 모두 파싱 |
+| 공유하기 수신 | 링크 텍스트, 여러 링크가 담긴 텍스트, `.txt` 파일(EXTRA_STREAM/clipData, 여러 개)을 받아 임포트 |
+| 제목 채우기 | 카드의 **정보 가져오기**, 상단 ✨(30~40개씩, 앱이 열려 있는 동안) |
+| 재분류 | 설정 시트의 **[기존 링크 일괄 재분류]** |
+| 내보내기 | 전체 보관함을 JSON 으로 저장 (SAF) |
+| 업데이트 | 하루 1회 자동 확인 + 메뉴의 [업데이트 확인]. 새 버전이 있으면 배너 → 다운로드 → 설치 화면 |
+
+라이트/다크는 시스템 설정을 따르고, 안드로이드 12 이상에서는 동적 색상을 씁니다.
+
+## .txt 파서
+
+`data/TxtParser.kt` 가 폰 안에서 두 형식을 모두 읽습니다.
+
+1. **대화 내보내기 형식** — `2026년 3월 23일 오후 11:30, 이름 : 내용` 로 시작하는 메시지, 이어지는 여러 줄, `출처: ○○` 표기, 한 메시지에 여러 URL. 날짜 구분선과 파일 머리말은 버립니다.
+2. **일반 링크 목록** — URL 이 들어 있는 줄이 한 건. 바로 앞의 제목 줄(최대 3줄)을 함께 묶고, `#` 로 시작하는 머리말은 무시합니다.
+
+공통 규칙
+
+- URL 정규화: 호스트 소문자화, `www.`/`m.` 제거, 트래킹 파라미터(`si`, `utm_*`, `fbclid`, 네이버 `proxyReferer` 등) 제거, 프래그먼트·끝 슬래시 제거
+- 같은 URL 은 파일 안에서 한 건으로 합치고, 제목은 비어 있지 않은 값 우선
+- 제목은 메시지에서 URL 을 뺀 나머지. `출처:` 뒤는 제목이 아니며, 끝에 붙은 사이트 이름과 반복 구절(`A - B - A - B`)은 정리
+- 파일 인코딩은 UTF-8(BOM 포함) 우선, 깨지면 EUC-KR/CP949
+- 저장은 URL 기준 중복 스킵. 결과는 "N개 새 링크를 가져왔어요 (중복 M개 제외)" 시트로 알림
+
+## 자동 분류
+
+`data/Classifier.kt`
+
+1. **도메인/경로** — YouTube·GitHub·GeekNews·Reddit·블로그·뉴스·쇼핑·여행·강의 등
+2. **제목·설명 키워드** — AI/LLM/에이전트, 개발, 인프라, 보안, 데이터, 주식, 부동산, 여행, 건강, 디자인 등 → 카테고리 보정 + 세부 태그
+3. **사용자 규칙** — 키워드가 제목·설명·도메인·주소에 들어 있으면 지정한 카테고리로 덮어씀 (메뉴 → 자동 분류 규칙에서 추가/삭제, 일괄 재분류)
+
+단축 링크(`share.google`, `search.app` 등)는 제목을 가져올 때 최종 주소로 풀리고, 그 **최종 도메인 기준으로 다시 분류**됩니다.
+
+## 업데이트
+
+`data/UpdateManager.kt`
+
+- `https://api.github.com/repos/betterflow1027/LinkBrain/releases/latest` 의 `tag_name` 을 현재 버전과 숫자 구간끼리 비교
+- 더 높은 버전이고 `.apk` asset 이 있으면 배너 표시 → OkHttp 로 `cacheDir/updates/` 에 다운로드(진행률) → `FileProvider` URI + `ACTION_VIEW` 로 설치 화면
+- '알 수 없는 앱 설치' 권한이 없으면 `ACTION_MANAGE_UNKNOWN_APP_SOURCES` 설정으로 안내
+- 서명 키가 같아야 기존 설치 위에 업데이트로 올라갑니다. 빌드는 `keystore/linkdeck-debug.keystore` 로 고정 서명합니다(디버그 공개 키, 스토어 배포용 아님)
+
+## 구조
+
+```
+app/src/main/java/com/linkdeck/app/
+├── MainActivity.kt              # Compose 진입점, ACTION_SEND(텍스트/파일) 수신, Custom Tabs
+├── LinkDeckApp.kt               # Application (Repository 싱글턴)
+├── data/
+│   ├── Link.kt                  # 모델, 조회 조건, 도메인 상태
+│   ├── LinkDatabase.kt          # SQLiteOpenHelper (links + classify_rules)
+│   ├── LinkRepository.kt        # DB 접근, .txt 읽기/임포트, 메타데이터, 검색 기록
+│   ├── TxtParser.kt             # 온디바이스 .txt 파서
+│   ├── Classifier.kt            # 자동 분류(도메인·키워드·사용자 규칙)
+│   ├── SearchQuery.kt           # 검색 연산자 → SQL 변환
+│   ├── UrlUtils.kt              # URL 정규화·도메인·출처 분류
+│   ├── MetadataResolver.kt      # OkHttp + Jsoup 로 리다이렉트/title/og 파싱
+│   ├── SearchHistory.kt         # 최근 검색 5개
+│   └── UpdateManager.kt         # GitHub 릴리스 확인·다운로드·설치
+└── ui/
+    ├── LinkViewModel.kt         # 상태(StateFlow), 검색/필터/임포트/업데이트
+    ├── LinkDeckScreen.kt        # 목록, 검색·빠른칩·빌더, 도메인/규칙 시트
+    ├── LinkCard.kt              # Material 3 카드와 출처 배지 색
+    └── theme/Theme.kt
+keystore/linkdeck-debug.keystore # 고정 디버그 서명 키
+docs/build-apk.yml.example       # GitHub Actions 빌드 워크플로 예시
+```
+
+Room·KSP·KAPT·Hilt 는 쓰지 않았습니다. 의존성은 AndroidX(Compose, Browser), OkHttp, Jsoup 뿐입니다.
+
+## 빌드
+
+요구 사항: JDK 17, Android SDK(platform 35, build-tools 35.0.0), Gradle 8.7.
+
+```bash
+export ANDROID_HOME=$HOME/Android/Sdk
+gradle assembleDebug          # → app/build/outputs/apk/debug/app-debug.apk
+```
+
+현재 버전: `versionName 1.1.0`, `versionCode 2`.
+
+## 알려진 한계
+
+- 링크 제목 수집은 대상 사이트 응답에 의존합니다. 로그인·자바스크립트·봇 차단 페이지는 제목이 비어 있을 수 있습니다(그 경우 `fetched_at` 만 기록해 같은 링크를 반복 요청하지 않습니다).
+- 1.0.0 에서는 첫 실행 때 앱에 들어 있던 시드 데이터가 보관함을 채웠습니다. 1.1.0 은 보관함을 비우고 새 스키마로 시작합니다(업그레이드 시 이전 보관함은 초기화됩니다).
+- 디버그 키로 서명한 APK 입니다. 재배포/스토어 업로드에는 릴리스 키가 필요합니다.

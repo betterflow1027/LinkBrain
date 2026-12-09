@@ -1,0 +1,118 @@
+package com.linkdeck.app.data
+
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+/** 저장된 링크 한 건. */
+data class Link(
+    val id: String,
+    val url: String,
+    val date: String,
+    val timestamp: String,
+    val title: String,
+    val source: String,
+    val category: String,
+    val domain: String,
+    val sourceLabel: String = "",
+    val tags: List<String> = emptyList(),
+    val note: String = "",
+    val isFavorite: Boolean = false,
+    val isRead: Boolean = false,
+    val resolvedUrl: String = "",
+    val description: String = "",
+    val fetchedAt: Long = 0L,
+) {
+    val hasTitle: Boolean get() = title.isNotBlank()
+
+    /** 뱃지에 쓸 이름: '출처: ○○' 로 저장된 원래 이름이 있으면 그걸 우선. */
+    val badgeLabel: String get() = sourceLabel.ifBlank { source }
+
+    /** 실제로 열 주소: 리다이렉트를 따라간 최종 주소가 있으면 그쪽. */
+    val openUrl: String get() = resolvedUrl.ifBlank { url }
+
+    val domainLabel: String
+        get() = if (resolvedUrl.isNotBlank()) UrlUtils.domainOf(resolvedUrl) else domain
+
+    val shortTimestamp: String
+        get() {
+            val parts = timestamp.split(" ")
+            if (parts.size != 2) return timestamp
+            val (d, t) = parts
+            val now = Calendar.getInstance()
+            val year = d.take(4)
+            val monthDay = if (d.length >= 10) d.substring(5).replace('-', '.') else d
+            return if (year == now.get(Calendar.YEAR).toString()) "$monthDay $t" else "${year.take(2)}.$monthDay $t"
+        }
+
+    val shortDate: String
+        get() = date.take(10).replace('-', '.')
+
+    companion object {
+        fun placeholderTitle(link: Link): String = link.domain
+    }
+
+    fun notePreview(): String = note.replace(Regex("\\s+"), " ").trim()
+
+    /** 카드에 보여줄 태그 문자열 */
+    fun tagLine(max: Int = 4): String =
+        tags.take(max).joinToString("  ") { "#$it" }
+}
+
+/** 화면 상단 요약 숫자 */
+data class LinkCounts(val total: Int = 0, val unread: Int = 0, val favorites: Int = 0)
+
+/** 보관함에 새로 넣을 링크 (.txt 가져오기·공유하기 공통). */
+data class NewLink(
+    val url: String,
+    val title: String,
+    val source: String,
+    val sourceLabel: String,
+    val domain: String,
+    val category: String,
+    val tags: List<String>,
+    val timestamp: String,
+)
+
+/** 한 번의 조회 조건. */
+data class LinkQuery(
+    val filter: LinkFilter = LinkFilter.All,
+    val search: String = "",
+    val descending: Boolean = true,
+    val includeDomains: Set<String> = emptySet(),
+    val excludeDomains: Set<String> = emptySet(),
+)
+
+/** 필터 종류 */
+sealed class LinkFilter(val label: String) {
+    data object All : LinkFilter("전체")
+    data object Favorites : LinkFilter("즐겨찾기")
+    data object Unread : LinkFilter("안 읽음")
+    data class BySource(val source: String) : LinkFilter(source)
+    data class ByCategory(val category: String) : LinkFilter(category)
+
+    val key: String
+        get() = when (this) {
+            is All -> "all"
+            is Favorites -> "fav"
+            is Unread -> "unread"
+            is BySource -> "src:$source"
+            is ByCategory -> "cat:$category"
+        }
+}
+
+/** 도메인 칩의 3단계 상태 */
+enum class DomainState { None, Include, Exclude }
+
+/** 카드에 붙는 짧은 날짜 (예: 12.08) */
+fun formatShortDate(timestamp: String, withYear: Boolean = false): String {
+    val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA)
+    val parsed = runCatching { sdf.parse(timestamp) }.getOrNull() ?: return timestamp
+    val now = Calendar.getInstance()
+    val cal = Calendar.getInstance().apply { time = parsed }
+    return if (withYear || cal.get(Calendar.YEAR) != now.get(Calendar.YEAR)) {
+        SimpleDateFormat("yy.MM.dd HH:mm", Locale.KOREA).format(parsed)
+    } else {
+        SimpleDateFormat("MM.dd HH:mm", Locale.KOREA).format(parsed)
+    }
+}

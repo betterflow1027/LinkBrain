@@ -1,0 +1,433 @@
+package com.linkdeck.app.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.util.UUID
+
+/**
+ * 링크 보관함 저장소.
+ * Room/KSP 를 쓰지 않고 안드로이드 표준 SQLiteOpenHelper 로만 구성해 빌드 충돌 가능성을 없앴다.
+ */
+class LinkDatabase(context: Context) : SQLiteOpenHelper(
+    context.applicationContext, DB_NAME, null, DB_VERSION
+) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE (
+                id TEXT PRIMARY KEY NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                date TEXT NOT NULL DEFAULT '',
+                timestamp TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT '기타',
+                category TEXT NOT NULL DEFAULT '기타',
+                domain TEXT NOT NULL DEFAULT '',
+                source_label TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                resolved_url TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                fetched_at INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_links_timestamp ON $TABLE(timestamp DESC)")
+        db.execSQL("CREATE INDEX idx_links_read ON $TABLE(is_read)")
+        db.execSQL("CREATE INDEX idx_links_favorite ON $TABLE(is_favorite)")
+        db.execSQL("CREATE INDEX idx_links_source ON $TABLE(source)")
+        db.execSQL("CREATE INDEX idx_links_domain ON $TABLE(domain)")
+        db.execSQL("CREATE INDEX idx_links_category ON $TABLE(category)")
+        db.execSQL(
+            """
+            CREATE TABLE $RULE_TABLE (
+                id TEXT PRIMARY KEY NOT NULL,
+                keyword TEXT NOT NULL,
+                category TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v1(1.0.0) 은 첫 실행 시 앱에 들어 있던 시드 데이터로 보관함을 채웠다.
+        // v2 부터는 빈 보관함으로 시작하므로, 예전 데이터는 비우고 새 스키마로 다시 만든다.
+        if (oldVersion < 2) {
+            db.execSQL("DROP TABLE IF EXISTS $TABLE")
+            db.execSQL("DROP TABLE IF EXISTS $RULE_TABLE")
+            onCreate(db)
+        }
+    }
+
+    // ---------------------------------------------------------------- 조회
+
+    fun count(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE", null).use { c ->
+        if (c.moveToFirst()) c.getInt(0) else 0
+    }
+
+    fun counts(): LinkCounts = readableDatabase.rawQuery(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0), " +
+            "COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0) FROM $TABLE", null
+    ).use { c ->
+        if (c.moveToFirst()) LinkCounts(c.getInt(0), c.getInt(1), c.getInt(2)) else LinkCounts()
+    }
+
+    fun sourceCounts(): Map<String, Int> {
+        val result = LinkedHashMap<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT source, COUNT(*) FROM $TABLE GROUP BY source ORDER BY COUNT(*) DESC", null
+        ).use { c ->
+            while (c.moveToNext()) result[c.getString(0) ?: "기타"] = c.getInt(1)
+        }
+        return result
+    }
+
+    /** 도메인별 링크 수 (많은 순). */
+    fun domainCounts(): Map<String, Int> {
+        val result = LinkedHashMap<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT domain, COUNT(*) FROM $TABLE WHERE domain <> '' GROUP BY domain ORDER BY COUNT(*) DESC, domain ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) result[c.getString(0) ?: ""] = c.getInt(1)
+        }
+        return result
+    }
+
+    fun categoryCounts(): Map<String, Int> {
+        val result = LinkedHashMap<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT category, COUNT(*) FROM $TABLE GROUP BY category ORDER BY COUNT(*) DESC", null
+        ).use { c ->
+            while (c.moveToNext()) result[c.getString(0) ?: "기타"] = c.getInt(1)
+        }
+        return result
+    }
+
+    fun query(query: LinkQuery): List<Link> {
+        val where = StringBuilder()
+        val args = ArrayList<String>()
+
+        fun and(clause: String) {
+            if (where.isNotEmpty()) where.append(" AND ")
+            where.append(clause)
+        }
+
+        when (val filter = query.filter) {
+            is LinkFilter.All -> Unit
+            is LinkFilter.Favorites -> and("is_favorite = 1")
+            is LinkFilter.Unread -> and("is_read = 0")
+            is LinkFilter.BySource -> {
+                and("(source = ? OR source_label LIKE ?)")
+                args.add(filter.source)
+                args.add("%${SearchQuery.likeEscape(filter.source)}%")
+            }
+            is LinkFilter.ByCategory -> {
+                and("category = ?")
+                args.add(filter.category)
+            }
+        }
+
+        if (query.includeDomains.isNotEmpty()) {
+            and("domain IN (${query.includeDomains.joinToString(",") { "?" }})")
+            args.addAll(query.includeDomains)
+        }
+        if (query.excludeDomains.isNotEmpty()) {
+            and("domain NOT IN (${query.excludeDomains.joinToString(",") { "?" }})")
+            args.addAll(query.excludeDomains)
+        }
+
+        SearchQuery.parse(query.search).toSql()?.let { sql ->
+            and("(${sql.where})")
+            args.addAll(sql.args)
+        }
+
+        val sql = buildString {
+            append("SELECT * FROM $TABLE")
+            if (where.isNotEmpty()) append(" WHERE ").append(where)
+            append(" ORDER BY timestamp ").append(if (query.descending) "DESC" else "ASC")
+            append(", id ").append(if (query.descending) "DESC" else "ASC")
+        }
+        return readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
+            buildList { while (c.moveToNext()) add(c.toLink()) }
+        }
+    }
+
+    fun findByUrl(url: String): Link? = readableDatabase.rawQuery(
+        "SELECT * FROM $TABLE WHERE url = ? LIMIT 1", arrayOf(url)
+    ).use { c -> if (c.moveToFirst()) c.toLink() else null }
+
+    fun findById(id: String): Link? = readableDatabase.rawQuery(
+        "SELECT * FROM $TABLE WHERE id = ? LIMIT 1", arrayOf(id)
+    ).use { c -> if (c.moveToFirst()) c.toLink() else null }
+
+    /** 아직 제목/정보를 가져오지 않은 링크 (최신순). */
+    fun pendingMetadata(limit: Int, retryFailed: Boolean = false): List<Link> {
+        val where = if (retryFailed) "1 = 1" else "fetched_at = 0"
+        // 제목이 없는 링크를 먼저 채운다.
+        return readableDatabase.rawQuery(
+            "SELECT * FROM $TABLE WHERE $where ORDER BY (title = '') DESC, timestamp DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
+    }
+
+    fun all(): List<Link> = readableDatabase.rawQuery(
+        "SELECT * FROM $TABLE ORDER BY timestamp DESC, id DESC", null
+    ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
+
+    // ---------------------------------------------------------------- 쓰기
+
+    /**
+     * 새 링크 묶음을 넣는다. 이미 같은 주소가 있으면 건너뛴다.
+     * 기존 항목의 제목이 비어 있고 가져온 쪽에 제목이 있으면 제목만 채워 준다.
+     * @return 새로 들어간 건수
+     */
+    fun insertLinks(rows: List<NewLink>): Int {
+        if (rows.isEmpty()) return 0
+        val db = writableDatabase
+        var inserted = 0
+        db.beginTransaction()
+        try {
+            for (item in rows) {
+                val now = System.currentTimeMillis()
+                val cv = ContentValues().apply {
+                    put("id", "ld-" + UUID.randomUUID().toString().replace("-", "").take(12))
+                    put("url", item.url)
+                    put("date", item.timestamp.take(10))
+                    put("timestamp", item.timestamp)
+                    put("title", item.title)
+                    put("source", item.source)
+                    put("category", item.category)
+                    put("domain", item.domain)
+                    put("source_label", item.sourceLabel)
+                    put("tags", item.tags.joinToString(","))
+                    put("is_read", 0)
+                    put("is_favorite", 0)
+                    put("created_at", now)
+                }
+                val row = db.insertWithOnConflict(TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                if (row != -1L) {
+                    inserted++
+                } else if (item.title.isNotBlank()) {
+                    db.execSQL(
+                        "UPDATE $TABLE SET title = ?, category = ?, tags = ? WHERE url = ? AND title = ''",
+                        arrayOf(item.title, item.category, item.tags.joinToString(","), item.url),
+                    )
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return inserted
+    }
+
+    /** 링크 하나를 새로 넣는다 (공유하기). 이미 있으면 null. */
+    fun insertLink(item: NewLink): Link? {
+        if (findByUrl(item.url) != null) return null
+        val now = System.currentTimeMillis()
+        val id = "ld-" + UUID.randomUUID().toString().replace("-", "").take(12)
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("url", item.url)
+            put("date", item.timestamp.take(10))
+            put("timestamp", item.timestamp)
+            put("title", item.title)
+            put("source", item.source)
+            put("category", item.category)
+            put("domain", item.domain)
+            put("source_label", item.sourceLabel)
+            put("tags", item.tags.joinToString(","))
+            put("is_read", 0)
+            put("is_favorite", 0)
+            put("created_at", now)
+        }
+        val row = writableDatabase.insertWithOnConflict(TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        return if (row == -1L) null else findById(id)
+    }
+
+    /**
+     * 메타데이터 수집 결과를 반영한다. 단축 링크가 최종 주소로 풀리면 도메인도 최종 도메인으로 바꾸고,
+     * 그 기준으로 다시 분류한 카테고리/태그를 함께 저장한다.
+     */
+    fun applyMetadata(
+        id: String,
+        title: String,
+        description: String,
+        resolvedUrl: String,
+        finalDomain: String,
+        category: String,
+        tags: List<String>,
+    ) {
+        val current = findById(id) ?: return
+        val updates = ContentValues()
+        if (current.title.isBlank() && title.isNotBlank()) {
+            updates.put("title", title.take(300))
+        }
+        if (current.description.isBlank() && description.isNotBlank()) {
+            updates.put("description", description.take(500))
+        }
+        if (resolvedUrl.isNotBlank() && resolvedUrl != current.url) {
+            updates.put("resolved_url", resolvedUrl)
+        }
+        if (finalDomain.isNotBlank() && finalDomain != current.domain) {
+            updates.put("domain", finalDomain)
+        }
+        if (category.isNotBlank() && category != current.category) {
+            updates.put("category", category)
+        }
+        if (tags.isNotEmpty()) {
+            updates.put("tags", tags.joinToString(","))
+        }
+        updates.put("fetched_at", System.currentTimeMillis())
+        if (updates.size() == 0) return
+        writableDatabase.update(TABLE, updates, "id = ?", arrayOf(id))
+    }
+
+    fun updateClassification(id: String, category: String, tags: List<String>) {
+        val cv = ContentValues().apply {
+            put("category", category)
+            put("tags", tags.joinToString(","))
+        }
+        writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id))
+    }
+
+    fun updateClassifications(items: List<Triple<String, String, List<String>>>): Int {
+        if (items.isEmpty()) return 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((id, category, tags) in items) {
+                val cv = ContentValues().apply {
+                    put("category", category)
+                    put("tags", tags.joinToString(","))
+                }
+                db.update(TABLE, cv, "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return items.size
+    }
+
+    fun markFetched(id: String) {
+        writableDatabase.execSQL(
+            "UPDATE $TABLE SET fetched_at = ? WHERE id = ? AND fetched_at = 0",
+            arrayOf(System.currentTimeMillis(), id)
+        )
+    }
+
+    fun setFavorite(id: String, favorite: Boolean) {
+        val cv = ContentValues().apply { put("is_favorite", if (favorite) 1 else 0) }
+        writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id))
+    }
+
+    fun setRead(id: String, read: Boolean) {
+        val cv = ContentValues().apply { put("is_read", if (read) 1 else 0) }
+        writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id))
+    }
+
+    fun setNote(id: String, note: String) {
+        val cv = ContentValues().apply { put("note", note.take(1000)) }
+        writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id))
+    }
+
+    fun delete(id: String) {
+        writableDatabase.delete(TABLE, "id = ?", arrayOf(id))
+    }
+
+    fun markAllRead(): Int {
+        val cv = ContentValues().apply { put("is_read", 1) }
+        return writableDatabase.update(TABLE, cv, "is_read = 0", null)
+    }
+
+    fun resetFetchedForRetry(): Int {
+        val cv = ContentValues().apply { put("fetched_at", 0) }
+        return writableDatabase.update(TABLE, cv, "title = ''", null)
+    }
+
+    // ---------------------------------------------------------------- 분류 규칙
+
+    fun rules(): List<ClassifyRule> = readableDatabase.rawQuery(
+        "SELECT * FROM $RULE_TABLE ORDER BY created_at ASC", null
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                add(
+                    ClassifyRule(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        keyword = c.getString(c.getColumnIndexOrThrow("keyword")) ?: "",
+                        category = c.getString(c.getColumnIndexOrThrow("category")) ?: "기타",
+                        enabled = c.getInt(c.getColumnIndexOrThrow("enabled")) != 0,
+                        createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
+                    )
+                )
+            }
+        }
+    }
+
+    fun addRule(keyword: String, category: String): ClassifyRule {
+        val rule = ClassifyRule(
+            id = "rule-" + UUID.randomUUID().toString().replace("-", "").take(10),
+            keyword = keyword.trim().take(60),
+            category = category,
+            enabled = true,
+            createdAt = System.currentTimeMillis(),
+        )
+        val cv = ContentValues().apply {
+            put("id", rule.id)
+            put("keyword", rule.keyword)
+            put("category", rule.category)
+            put("enabled", 1)
+            put("created_at", rule.createdAt)
+        }
+        writableDatabase.insertWithOnConflict(RULE_TABLE, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return rule
+    }
+
+    fun deleteRule(id: String) {
+        writableDatabase.delete(RULE_TABLE, "id = ?", arrayOf(id))
+    }
+
+    // ---------------------------------------------------------------- 내부
+
+    private fun Cursor.toLink(): Link {
+        fun str(name: String) = getString(getColumnIndexOrThrow(name)) ?: ""
+        fun flag(name: String) = getInt(getColumnIndexOrThrow(name)) != 0
+        return Link(
+            id = str("id"),
+            url = str("url"),
+            date = str("date"),
+            timestamp = str("timestamp"),
+            title = str("title"),
+            source = str("source"),
+            category = str("category"),
+            domain = str("domain"),
+            sourceLabel = str("source_label"),
+            tags = str("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() },
+            note = str("note"),
+            isFavorite = flag("is_favorite"),
+            isRead = flag("is_read"),
+            resolvedUrl = str("resolved_url"),
+            description = str("description"),
+            fetchedAt = getLong(getColumnIndexOrThrow("fetched_at")),
+        )
+    }
+
+    companion object {
+        const val DB_NAME = "linkdeck.db"
+        const val DB_VERSION = 2
+        const val TABLE = "links"
+        const val RULE_TABLE = "classify_rules"
+    }
+}

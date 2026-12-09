@@ -1,0 +1,135 @@
+package com.linkdeck.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.IntentCompat
+import com.linkdeck.app.ui.LinkDeckScreen
+import com.linkdeck.app.ui.LinkViewModel
+import com.linkdeck.app.ui.theme.LinkDeckTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: LinkViewModel by viewModels()
+    private var lastShareSignature: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        lastShareSignature = savedInstanceState?.getString(KEY_LAST_SHARE)
+        setContent {
+            LinkDeckTheme {
+                LinkDeckScreen(viewModel = viewModel, onOpenUrl = ::openInCustomTab)
+            }
+        }
+        handleShareIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_LAST_SHARE, lastShareSignature)
+    }
+
+    /**
+     * 다른 앱의 '공유하기 → LinkDeck' 으로 들어온 내용을 받는다.
+     *  - 텍스트: EXTRA_TEXT(또는 HTML). 한 링크면 저장, 여러 링크/대화 형식이면 통째로 임포트.
+     *  - 파일: EXTRA_STREAM / clipData 의 .txt 파일을 읽어 같은 파서로 임포트.
+     */
+    private fun handleShareIntent(intent: Intent?) {
+        val action = intent?.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val htmlText = intent.getStringExtra(Intent.EXTRA_HTML_TEXT).orEmpty()
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+        val payload = text.ifBlank { htmlText }
+
+        val streamUris = collectStreamUris(intent)
+        val textUris = streamUris.filter { isTextLike(it) }
+        if (payload.isBlank() && textUris.isEmpty()) {
+            if (streamUris.isNotEmpty()) viewModel.showMessage("텍스트 파일(.txt)만 가져올 수 있어요")
+            return
+        }
+
+        val signature = payload + "\u0000" + subject + "\u0000" + textUris.joinToString(",")
+        if (signature == lastShareSignature) return
+        lastShareSignature = signature
+
+        viewModel.handleShared(
+            text = payload,
+            subject = subject,
+            uris = textUris,
+            label = textUris.firstOrNull()?.let { displayName(it) },
+        )
+    }
+
+    private fun collectStreamUris(intent: Intent): List<Uri> {
+        val result = LinkedHashSet<Uri>()
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { result.add(it) }
+            }
+        }
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?.let { result.add(it) }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?.forEach { result.add(it) }
+            }
+        }
+        return result.toList()
+    }
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+
+    /** 텍스트로 읽어 볼 만한 파일인지 (MIME 타입 또는 확장자). */
+    private fun isTextLike(uri: Uri): Boolean {
+        val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+        if (mime.startsWith("text/")) return true
+        if (mime == "application/octet-stream" || mime == "application/txt" || mime == "application/x-empty") {
+            return true
+        }
+        val name = displayName(uri)?.lowercase().orEmpty()
+        return TEXT_EXTENSIONS.any { name.endsWith(it) }
+    }
+
+    /** Chrome Custom Tabs 로 열고, 실패하면 기본 브라우저로 넘긴다. */
+    private fun openInCustomTab(url: String) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        try {
+            CustomTabsIntent.Builder()
+                .setShowTitle(true)
+                .setUrlBarHidingEnabled(true)
+                .setStartAnimations(this, android.R.anim.slide_in_left, android.R.anim.fade_out)
+                .setExitAnimations(this, android.R.anim.fade_in, android.R.anim.slide_out_right)
+                .build()
+                .launchUrl(this, uri)
+        } catch (t: Throwable) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+        }
+    }
+
+    companion object {
+        private const val KEY_LAST_SHARE = "last_share_signature"
+        private val TEXT_EXTENSIONS = listOf(".txt", ".md", ".csv", ".log", ".tsv", ".text")
+    }
+}

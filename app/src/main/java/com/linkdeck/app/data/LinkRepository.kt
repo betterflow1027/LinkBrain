@@ -1,0 +1,363 @@
+package com.linkdeck.app.data
+
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** .txt 가져오기 결과. */
+data class ImportResult(
+    /** 파일 안에서 찾은 URL 출현 수 */
+    val urlCount: Int = 0,
+    /** 파일 안에서 정리한 고유 링크 수 */
+    val uniqueCount: Int = 0,
+    /** 새로 보관함에 들어간 수 */
+    val added: Int = 0,
+    /** 이미 있거나 파일 안에서 겹쳐서 건너뛴 수 (urlCount - added) */
+    val duplicates: Int = 0,
+    /** 대화 내보내기 형식이었는지 */
+    val conversationFormat: Boolean = false,
+    /** 파일을 읽지 못했을 때의 안내 문구 */
+    val error: String? = null,
+) {
+    val hasLinks: Boolean get() = urlCount > 0
+}
+
+/** DB + 메타데이터 수집 + .txt 임포트 + 검색 기록을 화면에서 쓰기 좋게 감싼 저장소. */
+class LinkRepository(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val db = LinkDatabase(appContext)
+    private val resolver = MetadataResolver(appContext)
+    private val history = SearchHistory(appContext)
+    private val io = Dispatchers.IO
+
+    data class FetchResult(val link: Link?, val success: Boolean)
+
+    suspend fun totalCount(): Int = withContext(io) { db.count() }
+
+    suspend fun counts(): LinkCounts = withContext(io) { db.counts() }
+
+    suspend fun sourceCounts(): Map<String, Int> = withContext(io) { db.sourceCounts() }
+
+    suspend fun domainCounts(): Map<String, Int> = withContext(io) { db.domainCounts() }
+
+    suspend fun categoryCounts(): Map<String, Int> = withContext(io) { db.categoryCounts() }
+
+    suspend fun query(query: LinkQuery): List<Link> = withContext(io) { db.query(query) }
+
+    suspend fun find(id: String): Link? = withContext(io) { db.findById(id) }
+
+    suspend fun pending(limit: Int): List<Link> = withContext(io) { db.pendingMetadata(limit) }
+
+    suspend fun setFavorite(id: String, favorite: Boolean) = withContext(io) { db.setFavorite(id, favorite) }
+
+    suspend fun setRead(id: String, read: Boolean) = withContext(io) { db.setRead(id, read) }
+
+    suspend fun setNote(id: String, note: String) = withContext(io) { db.setNote(id, note) }
+
+    suspend fun delete(id: String) = withContext(io) { db.delete(id) }
+
+    suspend fun markAllReadCount(): Int = withContext(io) { db.markAllRead() }
+
+    suspend fun resetTitlesForRetry(): Int = withContext(io) { db.resetFetchedForRetry() }
+
+    // ------------------------------------------------------------ 검색 기록
+
+    suspend fun recentSearches(): List<String> = withContext(io) { history.load() }
+
+    suspend fun rememberSearch(query: String): List<String> = withContext(io) {
+        if (query.isBlank()) history.load() else history.push(query)
+    }
+
+    suspend fun removeSearch(query: String): List<String> = withContext(io) { history.remove(query) }
+
+    suspend fun clearSearches(): List<String> = withContext(io) { history.clear() }
+
+    // ------------------------------------------------------------ 분류 규칙
+
+    suspend fun rules(): List<ClassifyRule> = withContext(io) { db.rules() }
+
+    suspend fun addRule(keyword: String, category: String): List<ClassifyRule> = withContext(io) {
+        if (keyword.isNotBlank()) db.addRule(keyword, category)
+        db.rules()
+    }
+
+    suspend fun deleteRule(id: String): List<ClassifyRule> = withContext(io) {
+        db.deleteRule(id)
+        db.rules()
+    }
+
+    /** 저장된 모든 링크를 지금의 규칙으로 다시 분류한다. */
+    suspend fun reclassifyAll(): Int = withContext(io) {
+        val rules = db.rules()
+        val items = db.all().map { link ->
+            val classification = Classifier.classify(
+                url = link.openUrl,
+                domain = link.domainLabel,
+                title = link.title,
+                description = link.description,
+                source = link.source,
+                rules = rules,
+            )
+            Triple(link.id, classification.category, classification.tags)
+        }
+        db.updateClassifications(items)
+    }
+
+    // ------------------------------------------------------------ 공유하기
+
+    /** 공유받은 링크 저장. alreadyExists 가 true 면 기존 링크를 돌려준다. */
+    suspend fun saveShared(rawText: String, subject: String?): Pair<Link?, Boolean> = withContext(io) {
+        val raw = UrlUtils.findFirstUrl(rawText)
+            ?: UrlUtils.findFirstUrl(subject)
+            ?: return@withContext null to false
+        val normalized = UrlUtils.normalize(raw)
+        db.findByUrl(normalized)?.let { return@withContext it to true }
+        val title = UrlUtils.sanitizeSharedTitle(subject, normalized)
+        val inserted = db.insertLink(newLink(normalized, title, "", ""))
+        inserted to false
+    }
+
+    private fun newLink(
+        url: String,
+        title: String,
+        sourceLabel: String,
+        timestamp: String,
+    ): NewLink {
+        val domain = UrlUtils.domainOf(url)
+        val source = UrlUtils.sourceFromLabel(sourceLabel) ?: UrlUtils.sourceFromUrl(url)
+        val classification = Classifier.classify(
+            url = url,
+            domain = domain,
+            title = title,
+            description = "",
+            source = source,
+            rules = db.rules(),
+        )
+        return NewLink(
+            url = url,
+            title = title,
+            source = source,
+            sourceLabel = sourceLabel,
+            domain = domain,
+            category = classification.category,
+            tags = classification.tags,
+            timestamp = timestamp.ifBlank { nowStamp() },
+        )
+    }
+
+    // ------------------------------------------------------------ .txt 가져오기
+
+    /** 사용자가 고른 .txt 파일(SAF URI)을 읽어 링크를 보관함에 넣는다. */
+    suspend fun importFile(uri: Uri): ImportResult = withContext(io) {
+        val text = readText(uri)
+            ?: return@withContext ImportResult(error = "파일을 읽지 못했어요")
+        if (text.isBlank()) return@withContext ImportResult(error = "파일이 비어 있어요")
+        importText(text)
+    }
+
+    /** 여러 파일을 한 번에 가져온다. 각 파일 결과를 합쳐 하나로 돌려준다. */
+    suspend fun importFiles(uris: List<Uri>): ImportResult = withContext(io) {
+        var urlCount = 0
+        var unique = 0
+        var added = 0
+        var conversation = false
+        var error: String? = null
+        for (uri in uris) {
+            val text = readText(uri)
+            if (text == null) {
+                error = error ?: "파일을 읽지 못했어요"
+                continue
+            }
+            if (text.isBlank()) continue
+            val result = importText(text)
+            urlCount += result.urlCount
+            unique += result.uniqueCount
+            added += result.added
+            conversation = conversation || result.conversationFormat
+            if (result.error != null) error = error ?: result.error
+        }
+        ImportResult(
+            urlCount = urlCount,
+            uniqueCount = unique,
+            added = added,
+            duplicates = (urlCount - added).coerceAtLeast(0),
+            conversationFormat = conversation,
+            error = if (urlCount == 0) error else null,
+        )
+    }
+
+    /** 이미 읽어 들인 텍스트에서 링크를 뽑아 보관함에 넣는다. */
+    suspend fun importText(text: String): ImportResult = withContext(io) {
+        val parsed = TxtParser.parse(text, System.currentTimeMillis())
+        if (parsed.links.isEmpty()) {
+            return@withContext ImportResult(
+                urlCount = parsed.urlCount,
+                uniqueCount = 0,
+                added = 0,
+                duplicates = 0,
+                conversationFormat = parsed.conversationFormat,
+                error = if (parsed.urlCount == 0) "텍스트에서 링크를 찾지 못했어요" else null,
+            )
+        }
+        val rules = db.rules()
+        val rows = parsed.links.map { item ->
+            val classification = Classifier.classify(
+                url = item.url,
+                domain = item.domain,
+                title = item.title,
+                description = "",
+                source = item.source,
+                rules = rules,
+            )
+            NewLink(
+                url = item.url,
+                title = item.title,
+                source = item.source,
+                sourceLabel = item.sourceLabel,
+                domain = item.domain,
+                category = classification.category,
+                tags = classification.tags,
+                timestamp = item.timestamp,
+            )
+        }
+        val added = db.insertLinks(rows)
+        ImportResult(
+            urlCount = parsed.urlCount,
+            uniqueCount = parsed.links.size,
+            added = added,
+            duplicates = (parsed.urlCount - added).coerceAtLeast(0),
+            conversationFormat = parsed.conversationFormat,
+        )
+    }
+
+    // ------------------------------------------------------------ 메타데이터
+
+    /** 링크 하나의 제목/설명을 가져와 DB 에 저장하고, 최종 주소 기준으로 다시 분류한다. */
+    suspend fun fetchMetadata(link: Link): FetchResult = withContext(io) {
+        val metadata = resolver.resolve(link.openUrl)
+        if (metadata == null) {
+            db.markFetched(link.id)
+            return@withContext FetchResult(null, false)
+        }
+        if (metadata.title.isBlank() && metadata.description.isBlank()) {
+            db.markFetched(link.id)
+            return@withContext FetchResult(db.findById(link.id), false)
+        }
+        val finalUrl = metadata.finalUrl.ifBlank { link.openUrl }
+        val finalDomain = UrlUtils.domainOf(finalUrl)
+        val title = link.title.ifBlank { metadata.title }
+        val classification = Classifier.classify(
+            url = finalUrl,
+            domain = finalDomain,
+            title = title,
+            description = link.description.ifBlank { metadata.description },
+            source = link.source,
+            rules = db.rules(),
+        )
+        db.applyMetadata(
+            id = link.id,
+            title = metadata.title,
+            description = metadata.description,
+            resolvedUrl = finalUrl,
+            finalDomain = finalDomain,
+            category = classification.category,
+            tags = classification.tags,
+        )
+        FetchResult(db.findById(link.id), true)
+    }
+
+    suspend fun exportJson(): String = withContext(io) {
+        val items = db.all()
+        val array = JSONArray()
+        for (link in items) {
+            array.put(JSONObject().apply {
+                put("id", link.id)
+                put("url", link.url)
+                put("title", link.title)
+                put("date", link.date)
+                put("timestamp", link.timestamp)
+                put("source", link.source)
+                put("sourceLabel", link.sourceLabel)
+                put("category", link.category)
+                put("tags", JSONArray(link.tags))
+                put("domain", link.domain)
+                put("note", link.note)
+                put("isFavorite", link.isFavorite)
+                put("isRead", link.isRead)
+                put("resolvedUrl", link.resolvedUrl)
+                put("description", link.description)
+            })
+        }
+        val root = JSONObject().apply {
+            put("app", "LinkDeck")
+            put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.KOREA).format(Date()))
+            put("count", items.size)
+            put("items", array)
+        }
+        root.toString(2)
+    }
+
+    // ------------------------------------------------------------ 파일 읽기
+
+    /**
+     * 파일 URI 를 문자열로 읽는다. UTF-8(BOM 포함)을 먼저 시도하고,
+     * 깨지면 EUC-KR/CP949 로 다시 읽는다. 너무 큰 파일은 앞부분만 쓴다.
+     */
+    private fun readText(uri: Uri): String? {
+        val bytes = runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                var total = 0
+                while (total < MAX_FILE_BYTES) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    total += read
+                }
+                out.toByteArray()
+            }
+        }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return ""
+        return decode(bytes)
+    }
+
+    private fun decode(bytes: ByteArray): String {
+        val offset = if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        ) 3 else 0
+        val body = if (offset > 0) bytes.copyOfRange(offset, bytes.size) else bytes
+
+        runCatching {
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(body)).toString()
+        }.onSuccess { return it }
+
+        for (name in listOf("x-windows-949", "EUC-KR", "MS949")) {
+            val charset = runCatching { Charset.forName(name) }.getOrNull() ?: continue
+            runCatching { String(body, charset) }.onSuccess { return it }
+        }
+        return String(body, Charsets.UTF_8)
+    }
+
+    private fun nowStamp(): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).format(Date())
+
+    companion object {
+        /** .txt 한 파일에서 읽을 최대 크기(8MB). 이보다 크면 앞부분만 가져온다. */
+        private const val MAX_FILE_BYTES = 8 * 1024 * 1024
+    }
+}

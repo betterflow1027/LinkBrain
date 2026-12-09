@@ -1,0 +1,71 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages (API 35)
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        # gradle wrapper jar 없이 실행한다 (setup-gradle 이 배포본을 PATH 에 올려 준다)
+        run: gradle assembleDebug --stacktrace
+
+      - name: Name the APK for download
+        run: cp app/build/outputs/apk/debug/app-debug.apk LinkDeck-debug.apk
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkdeck-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish to 'latest' release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: latest
+          name: LinkDeck 최신 빌드
+          body: |
+            LinkDeck 디버그 APK (커밋 ${{ github.sha }})
+
+            설치: 휴대폰에서 아래 APK 를 내려받아 열면 됩니다. (알 수 없는 앱 설치 허용 필요)
+          files: LinkDeck-debug.apk
+          make_latest: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
