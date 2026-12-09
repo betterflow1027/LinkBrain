@@ -36,6 +36,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 resolved_url TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
                 image_url TEXT NOT NULL DEFAULT '',
+                image_tried_at INTEGER NOT NULL DEFAULT 0,
                 fetched_at INTEGER NOT NULL DEFAULT 0,
                 ai_summary TEXT NOT NULL DEFAULT '',
                 ai_at INTEGER NOT NULL DEFAULT 0,
@@ -344,6 +345,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
      */
     fun pendingThumbnails(limit: Int): List<Link> = readableDatabase.rawQuery(
         "SELECT * FROM $TABLE WHERE fetched_at <> 0 AND TRIM(image_url) = '' " +
+            "AND image_tried_at = 0 " +
             "ORDER BY timestamp DESC, id DESC LIMIT ?",
         arrayOf(limit.toString())
     ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
@@ -630,11 +632,20 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     /** 대표 이미지 주소만 갱신한다(이미지 채우기 작업). */
-    fun setImage(id: String, imageUrl: String) {
+    fun setImage(id: String, imageUrl: String, now: Long = System.currentTimeMillis()) {
         val clean = imageUrl.trim().take(1000)
         if (clean.isEmpty()) return
-        val cv = ContentValues().apply { put("image_url", clean) }
+        val cv = ContentValues().apply {
+            put("image_url", clean)
+            put("image_tried_at", now)
+        }
         writableDatabase.update(TABLE, cv, "id = ? AND TRIM(image_url) = ''", arrayOf(id))
+    }
+
+    /** 이 링크는 이미지를 찾아봤지만 없었다고 표시한다(같은 링크를 반복 요청하지 않게). */
+    fun markImageTried(id: String, now: Long = System.currentTimeMillis()) {
+        val cv = ContentValues().apply { put("image_tried_at", now) }
+        writableDatabase.update(TABLE, cv, "id = ? AND image_tried_at = 0", arrayOf(id))
     }
 
     fun setNote(id: String, note: String) {

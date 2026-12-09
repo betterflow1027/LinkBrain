@@ -134,8 +134,8 @@
 - **초슬림 목록**: 카드 상자를 없애고 1dp 헤어라인으로만 나눕니다. 제목 1줄 + 출처·AI·태그 1줄, 오른쪽 48dp 썸네일(이미지가 있을 때만). 한 화면에 8~9개가 들어갑니다.
 - **2열 격자**: Discover 스타일 카드. 86dp 썸네일 또는 옅은 출처 머리띠, 제목 2줄, `★ ✓ ⋮`. 보기 방식은 `SharedPreferences`(`linkdeck-ui/view_mode`)에 저장되어 다음에 열어도 유지됩니다.
 - **썸네일**: `MetadataResolver` 가 head 의 `og:image:secure_url` → `og:image` → `twitter:image` → `link[rel=image_src]` 순으로 고르고, 상대 주소는 최종 주소 기준으로 풀며, `data:`·`.svg` 는 버립니다. 유튜브는 oEmbed `thumbnail_url`, 없으면 `img.youtube.com/vi/{id}/hqdefault.jpg`.
-- **DB v7**: `links.image_url TEXT NOT NULL DEFAULT ''`. `PRAGMA table_info(links)` 로 컬럼을 확인한 뒤에만 `ALTER TABLE` 하므로 두 번 실행해도 안전합니다(`data/SchemaUpgrade.kt` 로 JVM 테스트).
-- **기존 링크 채우기**: 앱을 열 때마다 이미지가 빈 링크 12개까지 조용히 받아 채웁니다(제목·분류는 건드리지 않음). 원할 때는 `⋮ → 정보 다시 가져오기`.
+- **DB v7**: `links.image_url TEXT NOT NULL DEFAULT ''` + `links.image_tried_at INTEGER NOT NULL DEFAULT 0`. `PRAGMA table_info(links)` 로 컬럼을 확인한 뒤 없는 것만 `ALTER TABLE` 하므로 두 번 실행해도 안전합니다(`data/SchemaUpgrade.kt` 로 JVM 테스트). `image_tried_at` 은 og:image 가 없던 링크를 앱을 열 때마다 다시 묻지 않게 하는 표시입니다.
+- **기존 링크 채우기**: 앱을 열 때마다 이미지가 빈 링크 12개까지 조용히 받아 채웁니다(제목·분류는 건드리지 않음). 한 번 찾아봤는데 없던 링크는 `image_tried_at` 을 남겨 다시 묻지 않습니다. 원할 때는 `⋮ → 정보 다시 가져오기`.
 - **필터**: `FilterChip` 테두리를 걷어내고 밑줄 탭 + `필터 N` 알약 + 태그 구름 시트로 바꿨습니다. 카테고리도 도메인처럼 포함/제외할 수 있습니다(`category IN/NOT IN`).
 
 ## 업데이트
@@ -209,7 +209,7 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 ```
 
 안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`UrlUtils.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 228개 검사가 통과합니다.
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 230개 검사가 통과합니다.
 
 ## 알려진 한계
 

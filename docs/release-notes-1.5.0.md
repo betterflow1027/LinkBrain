@@ -22,13 +22,13 @@
 - `MetadataResolver` 가 head 에서 `og:image:secure_url` → `og:image` → `twitter:image` → `link[rel=image_src]` 순으로 고릅니다. 상대 주소는 최종 주소 기준으로 풀고, `data:`·`.svg` 처럼 그릴 수 없는 값은 버립니다.
 - 유튜브는 oEmbed `thumbnail_url`, 없으면 `https://img.youtube.com/vi/{videoId}/hqdefault.jpg`.
 - 불러오는 쪽은 새 라이브러리 없이 OkHttp + `LruCache`(64장) + 앱 캐시 폴더로만 처리합니다(APK 1.8MB 유지, R8 빠름). 화면에 보이는 항목만 불러오고 스크롤로 벗어나면 취소하며, 실패하면 깨진 이미지 아이콘 없이 옅은 판만 남깁니다.
-- **DB v7**: `links.image_url TEXT NOT NULL DEFAULT ''`. `PRAGMA table_info(links)` 로 컬럼을 확인한 뒤에만 `ALTER TABLE` 하므로 두 번 실행해도 안전합니다.
-- 1.4.x 에서 저장한 링크는 앱을 열 때마다 **12개씩 조용히** 썸네일을 채웁니다(제목·요약·분류는 건드리지 않음). 바로 보고 싶으면 `⋮ → 정보 다시 가져오기`.
+- **DB v7**: `links.image_url TEXT NOT NULL DEFAULT ''` + `links.image_tried_at INTEGER NOT NULL DEFAULT 0`. `PRAGMA table_info(links)` 로 컬럼을 확인한 뒤 없는 것만 `ALTER TABLE` 하므로 두 번 실행해도 안전합니다. `image_tried_at` 은 og:image 가 없던 링크를 앱을 열 때마다 다시 묻지 않게 하는 표시입니다.
+- 1.4.x 에서 저장한 링크는 앱을 열 때마다 **12개씩 조용히** 썸네일을 채웁니다(제목·요약·분류는 건드리지 않음). 한 번 찾아봤는데 이미지가 없던 링크는 다시 묻지 않습니다. 바로 보고 싶으면 `⋮ → 정보 다시 가져오기`.
 - JSON 백업에 `imageUrl` 이 함께 실려 내보내기·복원됩니다(예전 백업도 그대로 읽힘).
 
 ### 확인
 
-- JVM 테스트 **228개 통과** (`tests/run-tests.sh`, 1.4.1 의 201개 + 신규 27개). og:image 우선순위·상대/프로토콜 상대 주소 변환·`&amp;` 복원·`data:`/`svg` 제외·`link[rel=image_src]`·유튜브 썸네일·oEmbed `thumbnail_url`·DB v7 컬럼 판단(있으면/없으면/대소문자/두 번)·백업 `imageUrl` 파싱을 검사합니다.
+- JVM 테스트 **230개 통과** (`tests/run-tests.sh`, 1.4.1 의 201개 + 신규 29개). og:image 우선순위·상대/프로토콜 상대 주소 변환·`&amp;` 복원·`data:`/`svg` 제외·`link[rel=image_src]`·유튜브 썸네일·oEmbed `thumbnail_url`·DB v7 컬럼 판단(있으면/없으면/대소문자/두 번)·백업 `imageUrl` 파싱을 검사합니다.
 - `versionCode 8`, `versionName 1.5.0`. 1.1.0 이후와 같은 릴리스 키(`b22d42e6…`)로 서명해 기존 앱 위에 업데이트로 올라갑니다.
 
 **설치**: 아래 `LinkDeck-1.5.0-release.apk` 를 내려받아 설치하면 기존 앱 위에 업데이트로 올라갑니다. 처음 열 때 DB 에 `image_url` 컬럼이 더해지고, 썸네일이 없는 기존 링크를 12개씩 채우기 시작합니다(네트워크를 쓰며, 제목·분류는 바뀌지 않습니다).

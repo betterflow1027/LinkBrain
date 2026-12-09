@@ -409,9 +409,13 @@ class LinkRepository(context: Context) {
      */
     suspend fun fetchImageOnly(link: Link): Boolean = withContext(io) {
         if (link.imageUrl.isNotBlank()) return@withContext false
-        val metadata = resolver.resolve(link.openUrl) ?: return@withContext false
-        val image = metadata.imageUrl
-        if (image.isBlank()) return@withContext false
+        val metadata = resolver.resolve(link.openUrl)
+        val image = metadata?.imageUrl.orEmpty()
+        if (image.isBlank()) {
+            // og:image 가 없는 페이지는 다시 물어보지 않도록 시도 표시만 남긴다.
+            db.markImageTried(link.id)
+            return@withContext false
+        }
         db.setImage(link.id, image)
         true
     }

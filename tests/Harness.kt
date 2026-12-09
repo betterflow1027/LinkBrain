@@ -766,23 +766,33 @@ fun main() {
 
     // ---------------------------------------------------------------- DB v7 (image_url)
     val missingImage = SchemaUpgrade.imageColumnStatements(listOf("id", "url", "title"))
-    eq("v7: 컬럼이 없으면 한 문장", 1, missingImage.size)
+    eq("v7: 컬럼이 없으면 두 문장", 2, missingImage.size)
     eq(
-        "v7: ALTER 문",
+        "v7: image_url ALTER 문",
         "ALTER TABLE links ADD COLUMN image_url TEXT NOT NULL DEFAULT ''",
         missingImage.firstOrNull(),
     )
+    eq(
+        "v7: image_tried_at ALTER 문",
+        "ALTER TABLE links ADD COLUMN image_tried_at INTEGER NOT NULL DEFAULT 0",
+        missingImage.getOrNull(1),
+    )
     check(
         "v7: 이미 있으면 아무것도 안 함",
-        SchemaUpgrade.imageColumnStatements(listOf("id", "url", "image_url")).isEmpty(),
+        SchemaUpgrade.imageColumnStatements(listOf("id", "url", "image_url", "image_tried_at")).isEmpty(),
     )
     check(
         "v7: 대소문자만 달라도 있음으로 봄",
-        SchemaUpgrade.imageColumnStatements(listOf("IMAGE_URL")).isEmpty(),
+        SchemaUpgrade.imageColumnStatements(listOf("IMAGE_URL", "Image_Tried_At")).isEmpty(),
+    )
+    check(
+        "v7: 일부만 있으면 없는 것만 더함",
+        SchemaUpgrade.imageColumnStatements(listOf("id", "image_url")).singleOrNull()
+            ?.startsWith("ALTER TABLE links ADD COLUMN image_tried_at") == true,
     )
     check(
         "v7: 두 번 적용해도 안전",
-        SchemaUpgrade.imageColumnStatements(listOf("id", "image_url") + listOf("image_url")).isEmpty(),
+        SchemaUpgrade.imageColumnStatements(listOf("id", "image_url", "image_tried_at")).isEmpty(),
     )
 
     // 백업에 imageUrl 이 실려도 읽는다

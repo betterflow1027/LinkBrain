@@ -11,24 +11,28 @@ object SchemaUpgrade {
 
     const val LINKS_TABLE = "links"
     const val IMAGE_URL_COLUMN = "image_url"
+    const val IMAGE_TRIED_COLUMN = "image_tried_at"
 
     /** links 테이블 컬럼 이름들(소문자 비교). */
     fun hasColumn(existingColumns: Collection<String>, column: String): Boolean =
         existingColumns.any { it.equals(column, ignoreCase = true) }
 
     /**
-     * DB v7(1.5.0): 링크 대표 이미지 주소를 담는 `image_url` 컬럼을 더한다.
+     * DB v7(1.5.0): 링크 대표 이미지 주소(`image_url`)와, 이미지를 한 번 찾아봤는지
+     * (`image_tried_at`)를 더한다. `image_tried_at` 이 없으면 og:image 가 없는 링크를
+     * 앱을 열 때마다 다시 받게 되므로, 실패한 링크도 한 번만 시도하도록 함께 둔다.
      *
-     * - 이미 컬럼이 있으면 빈 목록(두 번 실행해도 안전).
-     * - 없으면 `ALTER TABLE ... ADD COLUMN image_url TEXT NOT NULL DEFAULT ''` 한 문장.
+     * - 이미 있는 컬럼은 건너뛴다(두 번 실행해도 안전).
      */
     fun imageColumnStatements(
         existingColumns: Collection<String>,
         table: String = LINKS_TABLE,
-    ): List<String> {
-        if (hasColumn(existingColumns, IMAGE_URL_COLUMN)) return emptyList()
-        return listOf(
-            "ALTER TABLE $table ADD COLUMN $IMAGE_URL_COLUMN TEXT NOT NULL DEFAULT ''",
-        )
+    ): List<String> = buildList {
+        if (!hasColumn(existingColumns, IMAGE_URL_COLUMN)) {
+            add("ALTER TABLE $table ADD COLUMN $IMAGE_URL_COLUMN TEXT NOT NULL DEFAULT ''")
+        }
+        if (!hasColumn(existingColumns, IMAGE_TRIED_COLUMN)) {
+            add("ALTER TABLE $table ADD COLUMN $IMAGE_TRIED_COLUMN INTEGER NOT NULL DEFAULT 0")
+        }
     }
 }
