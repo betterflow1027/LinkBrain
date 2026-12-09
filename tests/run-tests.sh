@@ -8,6 +8,7 @@
 #   app/src/main/java/com/linkdeck/app/data/MetadataHeuristics.kt
 #   app/src/main/java/com/linkdeck/app/data/TxtParser.kt
 #   app/src/main/java/com/linkdeck/app/data/BackupJson.kt
+#   app/src/main/java/com/linkdeck/app/data/UrlMigration.kt
 #   tests/Harness.kt
 #
 # 사용법: ./tests/run-tests.sh
@@ -45,6 +46,7 @@ mkdir -p "$OUT"
   "$ROOT/app/src/main/java/com/linkdeck/app/data/MetadataHeuristics.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/TxtParser.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/BackupJson.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/UrlMigration.kt" \
   "$ROOT/tests/Harness.kt"
 
 "$JAVA" -cp "$OUT:$STDLIB_JAR" com.linkdeck.app.data.HarnessKt

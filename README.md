@@ -117,6 +117,16 @@
 - **정확하게**: 네이버 블로그 PC 주소는 제목 없는 껍데기라 `m.blog.naver.com` 으로 바꿔 읽고, X 는 문서 제목에서 트윗 본문을 뽑습니다. `Just a moment...`·`Access denied`·`로그인`·`YouTube` 같은 껍데기 제목은 진짜 제목으로 치지 않습니다.
 - **DB v5**: 예전에 대화 글·껍데기 이름이 제목으로 들어간 링크는 `fetched_at` 을 되돌려 다음에 앱을 열 때 제목을 다시 받습니다.
 
+## 기존 링크 주소 정리·중복 병합 (1.4.1)
+
+1.4.0 의 주소 규칙은 그때부터 새로 저장한 링크에만 적용됐습니다. 1.4.1 은 **이미 보관함에 있던 링크에도 같은 규칙을 한 번 적용**합니다.
+
+- **DB v6**: 앱을 업데이트해 처음 열 때 `links` 전체를 한 번 훑어 `UrlUtils.normalize()` 결과로 `url`·`resolved_url` 을 다시 쓰고 `domain` 을 다시 계산합니다. 추적 파라미터(`utm_*`·`si`·`igsh`·`fbclid` 등), `www.`·`m.blog.naver.com`, 끝 슬래시, `#해시` 가 이때 정리됩니다. 글 내용을 바꾸는 파라미터는 그대로 둡니다.
+- **중복 병합**: 정리하고 나니 두 행 이상이 같은 주소가 되면(`url` UNIQUE 제약 때문에 그냥 덮어쓰면 앱이 죽습니다) 한 행으로 합칩니다. 남길 행은 ★ 즐겨찾기 · 메모 · AI 요약 · 읽음 · 진짜 제목이 붙은 행을 우선하고, 비슷하면 먼저 저장된 행을 남깁니다.
+- **합칠 때 잃지 않는 것**: ★·읽음은 하나라도 있으면 유지, 태그는 합집합(대소문자만 다른 태그는 하나), 서로 다른 메모는 빈 줄로 이어 붙임(최대 1000자), AI/유튜브 요약과 그 종류·시각, 카테고리(남길 행이 `기타` 면 분류된 행의 카테고리), 제목·설명·최종 주소 중 쓸 만한 값. 저장 시각(`timestamp`)은 가장 먼저 저장된 시각을 남깁니다.
+- **안전하게**: 한 트랜잭션에서 (1) 합쳐질 행 삭제 → (2) 주소가 바뀌는 행을 임시 주소로 비켜 두기 → (3) 최종 값 쓰기 순서로 처리합니다. 계산이 순수 Kotlin(`data/UrlMigration.kt`)이라 폰 없이 JVM 테스트로 같은 순서를 검증했고, 실제 SQLite 에서도 같은 순서로 적용해 UNIQUE 위반이 없음을 확인했습니다. 중간에 실패하면 되돌리고 보관함은 그대로 뜹니다.
+- **복원도 같은 규칙**: 예전에 내보낸 JSON 백업에는 꼬리표 붙은 주소가 들어 있어, 복원할 때도 `normalize()` 후 저장해 중복이 다시 생기지 않게 했습니다.
+
 ## 업데이트
 
 `data/UpdateManager.kt`
@@ -147,6 +157,7 @@ app/src/main/java/com/linkdeck/app/
 │   ├── SecureKeyStore.kt        # Android Keystore AES/GCM 로 API 키 암호화 저장
 │   ├── SearchQuery.kt           # 검색 연산자 → SQL 변환
 │   ├── UrlUtils.kt              # URL 정규화(공유·추적 파라미터 제거)·도메인·출처 분류 (순수 로직, JVM 테스트)
+│   ├── UrlMigration.kt          # 기존 링크 주소 정리·중복 병합 계산 (순수 로직, JVM 테스트)
 │   ├── MetadataHeuristics.kt    # oEmbed 주소·네이버 모바일 변환·껍데기 제목 판정·head 잘라 읽기 (순수 로직, JVM 테스트)
 │   ├── MetadataResolver.kt      # OkHttp + Jsoup 로 리다이렉트/title/og 파싱
 │   ├── SearchHistory.kt         # 최근 검색 5개
@@ -178,16 +189,16 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 
 릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
-현재 버전: `versionName 1.4.0`, `versionCode 6`.
+현재 버전: `versionName 1.4.1`, `versionCode 7`.
 
 ## 테스트
 
 ```bash
-./tests/run-tests.sh         # URL 정규화·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업
+./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업
 ```
 
-안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`UrlUtils.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 135개 검사가 통과합니다.
+안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`UrlUtils.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`UrlMigration.kt` 와 `tests/Harness.kt` 만
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 201개 검사가 통과합니다.
 
 ## 알려진 한계
 
@@ -195,6 +206,7 @@ JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 135개 검�
 - 1.0.0 에서는 첫 실행 때 앱에 들어 있던 시드 데이터가 보관함을 채웠습니다. 1.1.0 은 보관함을 비우고 새 스키마로 시작합니다(업그레이드 시 이전 보관함은 초기화됩니다).
 - 1.0.0~1.1.0 초기 배포는 디버그 키로 서명했습니다. 1.1.0 릴리스 APK 부터는 전용 릴리스 키로 서명하므로, 디버그 키로 설치한 앱 위에는 덮어쓰기 업데이트가 되지 않습니다(한 번 삭제 후 재설치 필요).
 - 1.1.1 은 카카오톡에서 `.txt` 파일을 공유했을 때 LinkDeck 이 공유 목록에 뜨지 않던 문제를 고쳤습니다. `ACTION_SEND`/`SEND_MULTIPLE` 에 `*/*` 필터를, '다른 앱으로 열기'용 `ACTION_VIEW`(content://·file://, `text/*`) 필터를 추가했습니다.
+- 1.4.1 은 업데이트 후 처음 열 때 기존 링크 주소를 한 번 정리하고, 같은 주소가 된 링크를 합칩니다. 합쳐진 중복 행은 되돌릴 수 없으므로 지우기 전에 보관함을 백업(⋮ → 내보내기 / 백업 → JSON)해 두는 편이 안전합니다. 합칠 때 남길 행은 ★·메모·AI 요약·읽음·진짜 제목이 붙은 행을 우선합니다. 정리 뒤에도 주소가 다른 중복(단축 주소, 서로 다른 도메인)은 자동으로 합치지 않습니다.
 - 1.4.0 은 제목·주소 수집을 고쳤습니다. 유튜브·X 는 oEmbed, 네이버 블로그는 모바일 주소로 제목을 받고 HTML 은 `</head>` 까지만 읽으며 6개씩 동시에 받습니다. 그래도 로그인·봇 차단 페이지는 제목이 비어 있을 수 있고, oEmbed 가 막히면 HTML 제목으로 대체합니다. 제목을 한 번 받은 링크는 다시 받지 않으므로, 제목이 잘못 들어간 예전 링크 중 위 DB v5 규칙에 걸리지 않는 것은 그대로 남을 수 있습니다.
 - 1.3.0 은 초슬림 컴팩트 UI, 폴더블 2분할 레이아웃, 유튜브 핵심 요약, 내보내기/백업(JSON·TXT·Markdown)과 JSON 복원을 넣었습니다. 유튜브 요약은 자막을 유튜브에서 직접 받아 오므로 영상 공개 상태·자막 유무에 따라 실패할 수 있고, 자막 없는 영상은 Gemini 키가 있어야 영상 자체를 분석합니다. AI 요약은 링크 제목·주소(또는 자막)가 사용자가 고른 제공자에게 전송됩니다.
 - 1.2.0 은 내 AI API 키로 하는 자동 분류(카테고리·태그·한 줄 요약)를 넣었습니다. AI 를 쓰면 링크 제목·주소가 사용자가 고른 제공자(Gemini/OpenAI/Claude)에게 HTTPS 로 전송되고, 제공자의 요금·데이터 정책이 적용됩니다. 키가 없으면 기존 온디바이스 분류만 동작합니다. 모델명은 제공자 사정으로 폐기될 수 있어 설정에서 바꿀 수 있습니다.

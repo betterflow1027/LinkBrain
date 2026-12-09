@@ -66,6 +66,11 @@ object UrlUtils {
 
         var path = parts.path
         if (path.length > 1) path = path.trimEnd('/')
+        val kept = parts.params
+            .filter { keepParam(it.first, host) }
+            .map { it.second }
+        // `https://example.com/` 와 `https://example.com` 은 같은 주소다.
+        if (path == "/" && kept.isEmpty()) path = ""
 
         val builder = StringBuilder()
         builder.append(parts.scheme).append("://").append(host)
@@ -73,9 +78,6 @@ object UrlUtils {
             builder.append(':').append(parts.port)
         }
         builder.append(path)
-        val kept = parts.params
-            .filter { keepParam(it.first, host) }
-            .map { it.second }
         if (kept.isNotEmpty()) builder.append('?').append(kept.joinToString("&"))
         return builder.toString()
     }

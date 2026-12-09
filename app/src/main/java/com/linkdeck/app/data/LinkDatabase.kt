@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
 import java.util.UUID
 
 /**
@@ -97,7 +98,103 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 """.trimIndent()
             )
         }
+        // v6(1.4.1): 이미 저장된 링크의 주소도 지금의 규칙으로 정리하고,
+        // 같은 글이 된 중복 링크는 즐겨찾기·읽음·메모·요약·태그를 남긴 채 하나로 합친다.
+        if (oldVersion < 6) {
+            migrateUrls(db)
+        }
     }
+
+    // ---------------------------------------------------------------- 주소 정리 (DB v6)
+
+    /**
+     * 저장된 링크 전체를 [UrlMigration] 으로 계산해 한 트랜잭션에서 반영한다.
+     *
+     * `url` 에 UNIQUE 제약이 있어서, 정리한 주소를 바로 덮어쓰면 아직 지우지 않은 중복 행과
+     * 부딪힐 수 있다. 그래서 (1) 합쳐질 행을 먼저 지우고 (2) 주소가 바뀌는 행은 임시 주소로
+     * 비켜 둔 뒤 (3) 최종 값을 쓴다. 중간에 실패하면 트랜잭션을 되돌리고 앱은 그대로 뜨게 한다
+     * (정리가 안 된 채로 열릴 뿐, 보관함이 깨지지는 않는다).
+     */
+    private fun migrateUrls(db: SQLiteDatabase) {
+        var started = false
+        try {
+            val plan = UrlMigration.plan(readRowsForMigration(db))
+            if (plan.isEmpty) return
+            db.beginTransaction()
+            started = true
+
+            for (change in plan.changes) {
+                for (id in change.deleteIds) db.delete(TABLE, "id = ?", arrayOf(id))
+            }
+            for (change in plan.changes) {
+                if (change.url == change.fromUrl) continue
+                val cv = ContentValues().apply { put("url", "linkdeck-migrating:${change.id}") }
+                db.update(TABLE, cv, "id = ?", arrayOf(change.id))
+            }
+            for (change in plan.changes) {
+                val cv = ContentValues().apply {
+                    put("url", change.url)
+                    put("resolved_url", change.resolvedUrl)
+                    put("domain", change.domain)
+                    put("category", change.category)
+                    put("title", change.title)
+                    put("description", change.description)
+                    put("note", change.note)
+                    put("tags", change.tags.joinToString(","))
+                    put("is_favorite", if (change.isFavorite) 1 else 0)
+                    put("is_read", if (change.isRead) 1 else 0)
+                    put("ai_summary", change.aiSummary)
+                    put("ai_at", change.aiAt)
+                    put("summary_kind", change.summaryKind)
+                    put("fetched_at", change.fetchedAt)
+                    put("timestamp", change.timestamp)
+                    put("date", change.date)
+                }
+                db.update(TABLE, cv, "id = ?", arrayOf(change.id))
+            }
+            db.setTransactionSuccessful()
+            Log.i(
+                TAG,
+                "주소 정리: 행 ${plan.changes.size}개 갱신, 중복 ${plan.deletedRows}개 병합(${plan.mergedGroups}묶음)",
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "주소 정리를 마치지 못했습니다. 보관함은 그대로 둡니다.", t)
+        } finally {
+            if (started) runCatching { db.endTransaction() }
+        }
+    }
+
+    private fun readRowsForMigration(db: SQLiteDatabase): List<UrlMigration.Row> =
+        db.rawQuery("SELECT * FROM $TABLE", null).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    fun str(name: String) = c.getString(c.getColumnIndexOrThrow(name)) ?: ""
+                    fun flag(name: String) = c.getInt(c.getColumnIndexOrThrow(name)) != 0
+                    add(
+                        UrlMigration.Row(
+                            id = str("id"),
+                            url = str("url"),
+                            date = str("date"),
+                            timestamp = str("timestamp"),
+                            title = str("title"),
+                            category = str("category"),
+                            domain = str("domain"),
+                            tags = str("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                            note = str("note"),
+                            isFavorite = flag("is_favorite"),
+                            isRead = flag("is_read"),
+                            resolvedUrl = str("resolved_url"),
+                            description = str("description"),
+                            fetchedAt = c.getLong(c.getColumnIndexOrThrow("fetched_at")),
+                            aiSummary = str("ai_summary"),
+                            aiAt = c.getLong(c.getColumnIndexOrThrow("ai_at")),
+                            summaryKind = str("summary_kind"),
+                            createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
+                        )
+                    )
+                }
+            }
+        }
 
     // ---------------------------------------------------------------- 조회
 
@@ -422,9 +519,11 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         try {
             for (item in items) {
                 val now = System.currentTimeMillis()
-                val url = item.url.trim()
+                // 예전에 내보낸 백업에는 공유·추적 파라미터가 붙은 주소가 들어 있다.
+                // 새로 저장하는 링크와 같은 규칙으로 정리해 두어야 중복도 생기지 않는다.
+                val url = UrlUtils.normalize(item.url.trim())
                 if (url.isEmpty()) continue
-                val domain = item.domain.ifBlank { UrlUtils.domainOf(url) }
+                val domain = UrlUtils.domainOf(url).ifBlank { item.domain }
                 val timestamp = item.timestamp.ifBlank { item.date + " 00:00" }
                 val cv = ContentValues().apply {
                     put("id", "ld-" + UUID.randomUUID().toString().replace("-", "").take(12))
@@ -440,7 +539,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                     put("note", item.note.take(1000))
                     put("is_favorite", if (item.isFavorite) 1 else 0)
                     put("is_read", if (item.isRead) 1 else 0)
-                    put("resolved_url", item.resolvedUrl)
+                    put("resolved_url", if (item.resolvedUrl.isBlank()) "" else UrlUtils.normalize(item.resolvedUrl))
                     put("description", item.description.take(500))
                     put("ai_summary", item.aiSummary.take(2_000))
                     put("ai_at", if (item.aiSummary.isNotBlank()) now else 0L)
@@ -575,7 +674,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 5
+        const val DB_VERSION = 6
+        private const val TAG = "LinkDatabase"
         const val TABLE = "links"
         const val RULE_TABLE = "classify_rules"
     }

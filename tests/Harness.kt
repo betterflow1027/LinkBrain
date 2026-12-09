@@ -5,7 +5,8 @@ package com.linkdeck.app.data
  *
  * 안드로이드에 의존하지 않는 파일만 컴파일해 검증한다:
  *   data/MiniJson.kt, data/YouTubeParsing.kt, data/UrlUtils.kt,
- *   data/MetadataHeuristics.kt, data/TxtParser.kt, data/BackupJson.kt
+ *   data/MetadataHeuristics.kt, data/TxtParser.kt, data/BackupJson.kt,
+ *   data/UrlMigration.kt
  *
  * 실행: android-apps/linkdeck/tests/run-tests.sh
  */
@@ -303,6 +304,10 @@ fun main() {
     eq("게시물 파라미터 a 유지", "https://example.com/view?a=1&b=2", UrlUtils.normalize("https://example.com/view?a=1&b=2"))
     eq("본문에서 URL만", "https://example.com/a", UrlUtils.findFirstUrl("이거 진짜 웃기다 ㅋㅋㅋ https://example.com/a"))
     eq("짧은 주소 표시", "youtube.com/watch?v=…&list=…", UrlUtils.prettyUrl("https://www.youtube.com/watch?v=x&list=y"))
+    eq("빈 경로는 슬래시 없이", "https://example.com", UrlUtils.normalize("https://example.com/"))
+    eq("추적만 있던 빈 경로도 한 주소로", "https://example.com", UrlUtils.normalize("https://www.example.com/?utm_source=x"))
+    eq("끝 슬래시 제거", "https://example.com/a", UrlUtils.normalize("https://example.com/a/"))
+    eq("경로에 붙은 해시 제거", "https://example.com/a?page=2", UrlUtils.normalize("https://example.com/a?page=2&utm_source=x#comments"))
 
     // ---------------------------------------------------------------- .txt 가져오기 (채팅 글을 제목으로 쓰지 않기)
     val kakao = """
@@ -418,7 +423,278 @@ fun main() {
     eq("정상 제목 유지", "고양이 키우기", UrlUtils.sanitizeSharedTitle("고양이 키우기", "https://example.com/a"))
     eq("URL 든 제목 버림", "", UrlUtils.sanitizeSharedTitle("https://example.com/a 공유", "https://example.com/a"))
 
+    // ---------------------------------------------------------------- 기존 링크 주소 정리·중복 병합 (DB v6)
+    // 한 행만 정리: 추적 파라미터·www 를 떼고 도메인도 다시 계산한다.
+    val messyRows = listOf(
+        UrlMigration.Row(
+            id = "ld-youtube",
+            url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=AbCdEf123",
+            title = "영상 제목",
+            domain = "www.youtube.com",
+            timestamp = "2026-12-01 10:00",
+            date = "2026-12-01",
+            fetchedAt = 123L,
+            createdAt = 1_000L,
+        ),
+        UrlMigration.Row(
+            id = "ld-blog",
+            url = "https://m.blog.naver.com/ss_yi/220033860848?trackingCode=blog_home#post",
+            domain = "m.blog.naver.com",
+            timestamp = "2026-12-02 11:00",
+            date = "2026-12-02",
+        ),
+        UrlMigration.Row(
+            id = "ld-ig",
+            url = "https://www.instagram.com/p/ABC/?igsh=MXY1&mibextid=abc",
+            domain = "www.instagram.com",
+            timestamp = "2026-12-03 12:00",
+            date = "2026-12-03",
+        ),
+        UrlMigration.Row(
+            id = "ld-utm",
+            url = "https://example.com/a?utm_source=x&fbclid=z#top",
+            domain = "example.com",
+            timestamp = "2026-12-04 13:00",
+            date = "2026-12-04",
+        ),
+    )
+    val cleaned = UrlMigration.plan(messyRows)
+    eq("기존 행 4건 모두 정리", 4, cleaned.changes.size)
+    eq("기존 행 중복 없음", 0, cleaned.deletedRows)
+    val cleanedById = cleaned.changes.associateBy { it.id }
+    eq(
+        "기존 유튜브 주소 정리",
+        "https://youtube.com/watch?v=dQw4w9WgXcQ",
+        cleanedById["ld-youtube"]?.url,
+    )
+    eq("기존 유튜브 도메인 다시", "youtube.com", cleanedById["ld-youtube"]?.domain)
+    eq(
+        "기존 네이버 모바일·해시 정리",
+        "https://blog.naver.com/ss_yi/220033860848",
+        cleanedById["ld-blog"]?.url,
+    )
+    eq(
+        "기존 인스타그램 추적값 정리",
+        "https://instagram.com/p/ABC",
+        cleanedById["ld-ig"]?.url,
+    )
+    eq("기존 utm·해시 정리", "https://example.com/a", cleanedById["ld-utm"]?.url)
+    check("제목은 건드리지 않음", cleanedById["ld-youtube"]?.title == "영상 제목")
+    check("이미 깨끗한 주소는 그대로", UrlMigration.plan(listOf(
+        UrlMigration.Row(
+            id = "ld-clean-one",
+            url = "https://github.com/betterflow1027/LinkBrain",
+            title = "LinkBrain",
+            domain = "github.com",
+            timestamp = "2026-12-08 13:20",
+            date = "2026-12-08",
+            fetchedAt = 5L,
+        ),
+    )).isEmpty)
+    check("주소 없는 행은 건드리지 않음", UrlMigration.plan(listOf(UrlMigration.Row(id = "ld-empty", url = "  "))).isEmpty)
+
+    // 중복 병합: 깨끗한 주소 + 추적값 붙은 주소 → 한 행
+    val cleanRow = UrlMigration.Row(
+        id = "ld-clean",
+        url = "https://example.com/post",
+        domain = "example.com",
+        timestamp = "2026-12-02 09:00",
+        date = "2026-12-02",
+        createdAt = 2_000L,
+    )
+    val richRow = UrlMigration.Row(
+        id = "ld-rich",
+        url = "https://www.example.com/post/?utm_source=twitter&fbclid=abc",
+        title = "고양이가 밥을 먹는 이유",
+        category = "아티클·블로그",
+        domain = "www.example.com",
+        tags = listOf("고양이", "반려동물"),
+        note = "나중에 읽기",
+        isFavorite = true,
+        isRead = true,
+        resolvedUrl = "https://example.com/post?utm_source=twitter",
+        description = "고양이 식사 습관 설명",
+        fetchedAt = 900L,
+        aiSummary = "고양이 식사 습관",
+        aiAt = 500L,
+        summaryKind = "ai",
+        timestamp = "2026-12-01 08:00",
+        date = "2026-12-01",
+        createdAt = 1_000L,
+    )
+    val mergedPlan = UrlMigration.plan(listOf(cleanRow, richRow))
+    eq("중복은 한 묶음", 1, mergedPlan.changes.size)
+    eq("중복 1행 삭제", 1, mergedPlan.deletedRows)
+    val merged = mergedPlan.changes.first()
+    eq("정보 많은 행이 남는다", "ld-rich", merged.id)
+    eq("합쳐져 지울 행", listOf("ld-clean"), merged.deleteIds)
+    eq("합쳐진 주소", "https://example.com/post", merged.url)
+    eq("합쳐진 태그", listOf("고양이", "반려동물"), merged.tags)
+    eq("메모 유지", "나중에 읽기", merged.note)
+    check("즐겨찾기 유지", merged.isFavorite)
+    check("읽음 유지", merged.isRead)
+    eq("AI 요약 유지", "고양이 식사 습관", merged.aiSummary)
+    eq("요약 종류 유지", "ai", merged.summaryKind)
+    eq("요약 시각 유지", 500L, merged.aiAt)
+    eq("카테고리 유지", "아티클·블로그", merged.category)
+    eq("설명 유지", "고양이 식사 습관 설명", merged.description)
+    check("졌던 행의 title 은 살아남는다", merged.title == "고양이가 밥을 먹는 이유")
+    eq("가장 먼저 저장된 시각 유지", "2026-12-01 08:00", merged.timestamp)
+    eq("date 도 시각에 맞춤", "2026-12-01", merged.date)
+    eq("주소와 같아진 resolved_url 은 비움", "", merged.resolvedUrl)
+    eq("합쳐진 뒤 도메인", "example.com", merged.domain)
+
+    // 적용 결과(지우기 → 임시 주소 → 최종 값)를 흉내 내 UNIQUE(url) 이 지켜지는지 확인한다.
+    val appliedMerged = applyMigration(listOf(cleanRow, richRow), mergedPlan)
+    eq("병합 후 행 수", 1, appliedMerged.size)
+    eq("병합 후 주소", "https://example.com/post", appliedMerged.first().url)
+    check("같은 계산 두 번은 빈 계획", UrlMigration.plan(appliedMerged).isEmpty)
+    check("정리 후 목록 주소 중복 없음", appliedMerged.map { it.url }.toSet().size == appliedMerged.size)
+
+    // 세 행이 한 주소로 모이는 경우
+    val triple = listOf(
+        UrlMigration.Row(id = "ld-1", url = "https://example.com/a?utm_source=x", timestamp = "2026-12-03 10:00", date = "2026-12-03", createdAt = 3_000L),
+        UrlMigration.Row(id = "ld-2", url = "https://www.example.com/a", timestamp = "2026-12-01 10:00", date = "2026-12-01", createdAt = 1_000L),
+        UrlMigration.Row(id = "ld-3", url = "https://example.com/a#hash", timestamp = "2026-12-02 10:00", date = "2026-12-02", createdAt = 2_000L),
+    )
+    val triplePlan = UrlMigration.plan(triple)
+    eq("세 행이 한 묶음", 1, triplePlan.changes.size)
+    eq("세 행 중 2행 병합", 2, triplePlan.deletedRows)
+    eq("먼저 저장된 행이 남는다", "ld-2", triplePlan.changes.first().id)
+    eq("세 행의 가장 이른 시각", "2026-12-01 10:00", triplePlan.changes.first().timestamp)
+    val appliedTriple = applyMigration(triple, triplePlan)
+    eq("세 행 → 한 행", 1, appliedTriple.size)
+    check("세 행 정리도 두 번은 빈 계획", UrlMigration.plan(appliedTriple).isEmpty)
+
+    // 같은 주소 문자열이 두 번 들어 있는 경우(백업 복원 등)도 안전하게
+    val sameUrl = listOf(
+        UrlMigration.Row(id = "ld-s1", url = "https://example.com/same", timestamp = "2026-12-05 10:00", date = "2026-12-05"),
+        UrlMigration.Row(id = "ld-s2", url = "https://example.com/same", tags = listOf("보관"), timestamp = "2026-12-06 10:00", date = "2026-12-06"),
+    )
+    val samePlan = UrlMigration.plan(sameUrl)
+    eq("같은 주소도 한 묶음", 1, samePlan.changes.size)
+    eq("같은 주소 중복 삭제", 1, samePlan.deletedRows)
+    eq("태그 가져옴", listOf("보관"), samePlan.changes.first().tags)
+
+    // 메모가 서로 다르면 둘 다 남긴다.
+    val notesPlan = UrlMigration.plan(
+        listOf(
+            UrlMigration.Row(id = "ld-n1", url = "https://x.com/jack/status/20", note = "첫 메모", timestamp = "2026-12-01 10:00", date = "2026-12-01"),
+            UrlMigration.Row(id = "ld-n2", url = "https://x.com/jack/status/20?s=20&t=AbCd", note = "둘째 메모", isFavorite = true, timestamp = "2026-12-02 10:00", date = "2026-12-02"),
+        ),
+    ).changes.first()
+    eq("서로 다른 메모는 이어 붙임", "둘째 메모\n\n첫 메모", notesPlan.note)
+    eq("X 공유 파라미터 정리", "https://x.com/jack/status/20", notesPlan.url)
+
+    // 껍데기 제목은 대표 행이어도 진짜 제목에게 자리를 내준다.
+    val titlePlan = UrlMigration.plan(
+        listOf(
+            UrlMigration.Row(id = "ld-good", url = "https://youtube.com/watch?v=abcdefgh123", title = "진짜 영상 제목", timestamp = "2026-12-01 10:00", date = "2026-12-01", fetchedAt = 100L, createdAt = 9_000L),
+            UrlMigration.Row(id = "ld-shell", url = "https://www.youtube.com/watch?v=abcdefgh123&si=x", title = "YouTube", isFavorite = true, timestamp = "2026-12-02 10:00", date = "2026-12-02", createdAt = 8_000L),
+        ),
+    ).changes.first()
+    eq("껍데기 제목 대신 진짜 제목", "진짜 영상 제목", titlePlan.title)
+    check("껍데기 행이 남아도 제목은 진짜로", titlePlan.id == "ld-shell")
+
+    // resolved_url 만 정리되는 경우(단축 주소→최종 주소)
+    val redirectRow = UrlMigration.Row(
+        id = "ld-bitly",
+        url = "https://bit.ly/abc",
+        domain = "bit.ly",
+        resolvedUrl = "https://www.example.com/post/?utm_source=share",
+        timestamp = "2026-12-01 10:00",
+        date = "2026-12-01",
+    )
+    val redirect = UrlMigration.plan(listOf(redirectRow)).changes.first()
+    eq("resolved_url 도 정리", "https://example.com/post", redirect.resolvedUrl)
+    eq("도메인은 최종 주소 기준", "example.com", redirect.domain)
+    eq("url 은 그대로", "https://bit.ly/abc", redirect.url)
+
+    // 대소문자만 다른 태그는 하나로
+    val tagPlan = UrlMigration.plan(
+        listOf(
+            UrlMigration.Row(id = "ld-t1", url = "https://a.b/1", tags = listOf("Kotlin", "Android"), timestamp = "2026-12-01 10:00", date = "2026-12-01"),
+            UrlMigration.Row(id = "ld-t2", url = "https://a.b/1?utm_source=x", tags = listOf("kotlin", "서버"), timestamp = "2026-12-02 10:00", date = "2026-12-02"),
+        ),
+    ).changes.first()
+    eq("태그는 대소문자 무시하고 합침", listOf("Kotlin", "Android", "서버"), tagPlan.tags)
+
+    // 대표 행 고르기: 즐겨찾기 > 메모/요약/읽음 > 제목
+    val prefPlan = UrlMigration.plan(
+        listOf(
+            UrlMigration.Row(id = "ld-plain", url = "https://example.com/p", title = "진짜 글 제목", timestamp = "2026-12-01 10:00", date = "2026-12-01", createdAt = 1L),
+            UrlMigration.Row(id = "ld-fav", url = "https://example.com/p?utm_source=x", isFavorite = true, timestamp = "2026-12-02 10:00", date = "2026-12-02", createdAt = 2L),
+        ),
+    ).changes.first()
+    eq("즐겨찾기 행이 남는다", "ld-fav", prefPlan.id)
+    eq("남은 행이 비어도 제목은 가져옴", "진짜 글 제목", prefPlan.title)
+
+    // 실제 DB 의 세 단계(지우기 → 임시 주소 → 최종 값)를 거치며 UNIQUE(url) 이 깨지지 않는지.
+    val mixed = messyRows + listOf(
+        UrlMigration.Row(
+            id = "ld-dup-of-youtube",
+            url = "https://youtube.com/watch?v=dQw4w9WgXcQ&feature=share",
+            title = "",
+            note = "영상 메모",
+            isRead = true,
+            timestamp = "2026-12-05 10:00",
+            date = "2026-12-05",
+            createdAt = 500L,
+        ),
+    )
+    val mixedPlan = UrlMigration.plan(mixed)
+    val appliedMixed = applyMigration(mixed, mixedPlan)
+    eq("정리 후 행 수(중복 1건 병합)", mixed.size - 1, appliedMixed.size)
+    eq("정리 후 주소 중복 없음", appliedMixed.size, appliedMixed.map { it.url }.toSet().size)
+    check("정리된 뒤 다시 계산하면 빈 계획", UrlMigration.plan(appliedMixed).isEmpty)
+    val mergedYoutube = appliedMixed.firstOrNull { it.title == "영상 제목" }
+    check("병합 후에도 유튜브 행 하나", mergedYoutube != null)
+    eq("병합된 주소", "https://youtube.com/watch?v=dQw4w9WgXcQ", mergedYoutube?.url)
+    eq("병합된 메모", "영상 메모", mergedYoutube?.note)
+    check("병합된 읽음", mergedYoutube?.isRead == true)
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
+}
+
+/**
+ * LinkDatabase.migrateUrls 와 같은 순서(중복 행 삭제 → 주소가 바뀌는 행을 임시 주소로 → 최종 값)로
+ * 계획을 적용해 본다. `url` 에 UNIQUE 제약이 걸려 있는 것처럼, 마지막에 같은 주소가 둘이면 실패로 잡는다.
+ */
+private fun applyMigration(rows: List<UrlMigration.Row>, plan: UrlMigration.Plan): List<UrlMigration.Row> {
+    val table = rows.associateBy { it.id }.toMutableMap()
+
+    for (change in plan.changes) {
+        for (id in change.deleteIds) table.remove(id)
+    }
+    for (change in plan.changes) {
+        if (change.url == change.fromUrl) continue
+        val row = table.getValue(change.id)
+        table[change.id] = row.copy(url = "__migrating__${change.id}")
+    }
+    for (change in plan.changes) {
+        val row = table.getValue(change.id)
+        table[change.id] = row.copy(
+            url = change.url,
+            resolvedUrl = change.resolvedUrl,
+            domain = change.domain,
+            category = change.category,
+            title = change.title,
+            description = change.description,
+            note = change.note,
+            tags = change.tags,
+            isFavorite = change.isFavorite,
+            isRead = change.isRead,
+            aiSummary = change.aiSummary,
+            aiAt = change.aiAt,
+            summaryKind = change.summaryKind,
+            fetchedAt = change.fetchedAt,
+            timestamp = change.timestamp,
+            date = change.date,
+        )
+    }
+    val urls = table.values.map { it.url }
+    check("적용 중 UNIQUE(url) 유지", urls.size == urls.toSet().size, urls.toString())
+    return table.values.toList()
 }
