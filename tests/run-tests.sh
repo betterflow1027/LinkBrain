@@ -4,6 +4,7 @@
 # 안드로이드에 의존하지 않는 파일만 Kotlin 컴파일러(2.0.20, Gradle 캐시)로 컴파일해 실행한다.
 #   app/src/main/java/com/linkdeck/app/data/MiniJson.kt
 #   app/src/main/java/com/linkdeck/app/data/YouTubeParsing.kt
+#   app/src/main/java/com/linkdeck/app/data/PlaylistRss.kt
 #   app/src/main/java/com/linkdeck/app/data/UrlUtils.kt
 #   app/src/main/java/com/linkdeck/app/data/MetadataHeuristics.kt
 #   app/src/main/java/com/linkdeck/app/data/TxtParser.kt
@@ -49,6 +50,7 @@ mkdir -p "$OUT"
   "$ROOT/app/src/main/java/com/linkdeck/app/data/BackupJson.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/UrlMigration.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/SchemaUpgrade.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/PlaylistRss.kt" \
   "$ROOT/tests/Harness.kt"
 
 "$JAVA" -cp "$OUT:$STDLIB_JAR" com.linkdeck.app.data.HarnessKt

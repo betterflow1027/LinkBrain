@@ -110,7 +110,7 @@ enum class AiScope(val label: String) {
     ALL("전체 링크"),
 }
 
-/** 보관함에 새로 넣을 링크 (.txt 가져오기·공유하기 공통). */
+/** 보관함에 새로 넣을 링크 (.txt 가져오기·공유하기·재생목록 동기화 공통). */
 data class NewLink(
     val url: String,
     val title: String,
@@ -120,6 +120,8 @@ data class NewLink(
     val category: String,
     val tags: List<String>,
     val timestamp: String,
+    /** 대표 이미지가 이미 알려진 경우(재생목록 RSS 썸네일). 없으면 빈 문자열. */
+    val imageUrl: String = "",
 )
 
 /** 한 번의 조회 조건. */

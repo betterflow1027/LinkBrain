@@ -106,6 +106,66 @@ private const val BACKUP = """
 }
 """
 
+/** 유튜브 재생목록 RSS 한 장 (영상 3개 + videoId 없는 항목 하나). */
+private const val PLAYLIST_FEED = """
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/">
+  <link rel="self" href="https://www.youtube.com/feeds/videos.xml?playlist_id=PLabc123DEF456ghi789"/>
+  <id>yt:playlist:PLabc123DEF456ghi789</id>
+  <yt:playlistId>PLabc123DEF456ghi789</yt:playlistId>
+  <title>관심 채널 모음</title>
+  <published>2026-01-01T00:00:00+00:00</published>
+  <entry>
+    <id>yt:video:dQw4w9WgXcQ</id>
+    <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+    <yt:channelId>UCtest</yt:channelId>
+    <title>반도체 &amp; AI 전망 (2026년)</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"/>
+    <author>
+      <name>테스트 채널</name>
+      <uri>https://www.youtube.com/channel/UCtest</uri>
+    </author>
+    <published>2026-12-01T09:12:33+00:00</published>
+    <updated>2026-12-02T00:00:00+00:00</updated>
+    <media:group>
+      <media:title>미디어 제목</media:title>
+      <media:thumbnail url="https://i1.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" width="480" height="360"/>
+      <media:description>설명입니다</media:description>
+    </media:group>
+  </entry>
+  <entry>
+    <id>yt:video:zzzzzzzzzzz</id>
+    <yt:videoId>zzzzzzzzzzz</yt:videoId>
+    <title><![CDATA[두 번째 영상 #2]]></title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=zzzzzzzzzzz"/>
+    <author><name>테스트 채널</name></author>
+    <published>2026-11-30T05:00:00+00:00</published>
+    <media:group><media:title>다른 미디어 제목</media:title></media:group>
+  </entry>
+  <entry>
+    <id>yt:video:abcdefgh123</id>
+    <yt:videoId>abcdefgh123</yt:videoId>
+    <title>세 번째 &quot;영상&quot;</title>
+    <link href="https://www.youtube.com/watch?v=abcdefgh123" rel="alternate"/>
+    <author><name>다른 채널</name></author>
+    <published>2026-11-29T22:00:00+00:00</published>
+  </entry>
+  <entry>
+    <id>yt:video:broken</id>
+    <title>videoId 없는 항목</title>
+  </entry>
+</feed>
+"""
+
+/** 영상이 하나도 없는 재생목록. */
+private const val EMPTY_PLAYLIST_FEED = """
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
+  <title>빈 재생목록</title>
+  <entryCount>0</entryCount>
+</feed>
+"""
+
 fun main() {
     // ---------------------------------------------------------------- videoId
     eq("watch URL", "dQw4w9WgXcQ", YouTubeUrl.videoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
@@ -802,6 +862,98 @@ fun main() {
         ]}
     """
     eq("백업 imageUrl 파싱", "https://cdn.example.com/a.jpg", BackupJson.parse(imageBackup)?.firstOrNull()?.imageUrl)
+    // ---------------------------------------------------------------- 재생목록 주소 → ID
+    val plId = "PLabc123DEF456ghi789"
+    eq("재생목록 주소", plId, YouTubePlaylist.playlistId("https://www.youtube.com/playlist?list=$plId"))
+    eq(
+        "watch 주소의 list",
+        plId,
+        YouTubePlaylist.playlistId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=$plId&index=3"),
+    )
+    eq(
+        "모바일 watch 주소",
+        plId,
+        YouTubePlaylist.playlistId("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=$plId"),
+    )
+    eq(
+        "music.youtube 앨범",
+        "OLAK5uy_kAbCdEfGhIjKlMnOpQr",
+        YouTubePlaylist.playlistId("https://music.youtube.com/playlist?list=OLAK5uy_kAbCdEfGhIjKlMnOpQr"),
+    )
+    eq(
+        "youtu.be + list",
+        plId,
+        YouTubePlaylist.playlistId("https://youtu.be/dQw4w9WgXcQ?list=$plId&si=tracking"),
+    )
+    eq("ID 그대로", plId, YouTubePlaylist.playlistId("  $plId  "))
+    eq("채널 업로드 목록(UU)", "UUabc123DEF456ghi789", YouTubePlaylist.playlistId("UUabc123DEF456ghi789"))
+    eq(
+        "HTML 로 온 &amp;list",
+        plId,
+        YouTubePlaylist.playlistId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&amp;list=$plId"),
+    )
+    eq(
+        "문장 속 주소",
+        plId,
+        YouTubePlaylist.playlistId("이 재생목록 봐: https://www.youtube.com/playlist?list=$plId 좋아"),
+    )
+    eq("list 없으면 null", null, YouTubePlaylist.playlistId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+    eq("재생목록 아닌 주소", null, YouTubePlaylist.playlistId("https://www.youtube.com/@channel"))
+    eq("아무 글", null, YouTubePlaylist.playlistId("안녕하세요"))
+    eq("빈 값", null, YouTubePlaylist.playlistId("   "))
+    eq("짧은 ID", null, YouTubePlaylist.playlistId("PL12"))
+    eq(
+        "피드 주소",
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=$plId",
+        YouTubePlaylist.feedUrl(plId),
+    )
+    eq(
+        "재생목록 페이지 주소",
+        "https://www.youtube.com/playlist?list=$plId",
+        YouTubePlaylist.pageUrl(plId),
+    )
+
+    // ---------------------------------------------------------------- 재생목록 RSS 해석
+    val feed = PlaylistRss.parse(PLAYLIST_FEED)
+    check("RSS: 피드를 읽는다", feed != null)
+    eq("RSS: 재생목록 제목", "관심 채널 모음", feed?.title)
+    eq("RSS: 영상 수", 3, feed?.videos?.size)
+    eq("RSS: 첫 영상 ID", "dQw4w9WgXcQ", feed?.videos?.get(0)?.videoId)
+    eq("RSS: 한국어 제목", "반도체 & AI 전망 (2026년)", feed?.videos?.get(0)?.title)
+    eq("RSS: 채널 이름", "테스트 채널", feed?.videos?.get(0)?.channel)
+    eq("RSS: 발행 시각 원문", "2026-12-01T09:12:33+00:00", feed?.videos?.get(0)?.published)
+    eq(
+        "RSS: 썸네일",
+        "https://i1.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        feed?.videos?.get(0)?.thumbnail,
+    )
+    eq(
+        "RSS: 영상 주소",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        feed?.videos?.get(0)?.url,
+    )
+    eq(
+        "RSS: 썸네일 없으면 hqdefault",
+        "https://img.youtube.com/vi/zzzzzzzzzzz/hqdefault.jpg",
+        feed?.videos?.get(1)?.thumbnail,
+    )
+    eq("RSS: CDATA 제목", "두 번째 영상 #2", feed?.videos?.get(1)?.title)
+    eq("RSS: media:title 이 아니라 entry title", "두 번째 영상 #2", feed?.videos?.get(1)?.title)
+    eq("RSS: videoId 없는 entry 는 건너뜀", "abcdefgh123", feed?.videos?.get(2)?.videoId)
+    eq("RSS: 순서 유지", 3, feed?.videos?.size)
+    eq("RSS: HTML 은 피드가 아님", null, PlaylistRss.parse("<html><body>404</body></html>"))
+    eq("RSS: 빈 본문", null, PlaylistRss.parse("  "))
+    val emptyFeed = PlaylistRss.parse(EMPTY_PLAYLIST_FEED)
+    eq("RSS: 영상 없는 재생목록 제목", "빈 재생목록", emptyFeed?.title)
+    eq("RSS: 영상 없는 재생목록 개수", 0, emptyFeed?.videos?.size)
+
+    // ---------------------------------------------------------------- 발행 시각 변환
+    eq("시각: UTC → KST", "2026-12-01 18:12", PlaylistRss.stamp("2026-12-01T09:12:33+00:00", java.time.ZoneId.of("Asia/Seoul")))
+    eq("시각: Z 표기", "2026-12-02 00:30", PlaylistRss.stamp("2026-12-01T15:30:00Z", java.time.ZoneId.of("Asia/Seoul")))
+    eq("시각: 분 단위 버림", "2026-12-01 18:12", PlaylistRss.stamp("2026-12-01T09:12:59+00:00", java.time.ZoneId.of("Asia/Seoul")))
+    eq("시각: 알 수 없음", "", PlaylistRss.stamp("어제", java.time.ZoneId.of("Asia/Seoul")))
+    eq("시각: 빈 값", "", PlaylistRss.stamp(""))
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)

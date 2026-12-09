@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapVert
@@ -150,6 +151,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
     var domainSheetOpen by remember { mutableStateOf(false) }
     var rulesSheetOpen by remember { mutableStateOf(false) }
     var aiSheetOpen by remember { mutableStateOf(false) }
+    var playlistSheetOpen by remember { mutableStateOf(false) }
     var builderOpen by remember { mutableStateOf(false) }
     var exportSheetOpen by remember { mutableStateOf(false) }
     var updateNotesOpen by remember { mutableStateOf(false) }
@@ -449,6 +451,15 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("유튜브 재생목록 연동") },
+                                        leadingIcon = { Icon(Icons.Rounded.PlaylistPlay, contentDescription = null) },
+                                        onClick = {
+                                            menuOpen = false
+                                            viewModel.loadPlaylists()
+                                            playlistSheetOpen = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("도메인 · 고급 필터") },
                                         leadingIcon = { Icon(Icons.Rounded.ExpandMore, contentDescription = null) },
                                         onClick = {
@@ -706,6 +717,21 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
             onRun = { scope -> viewModel.classifyBatch(scope) },
             onStop = viewModel::stopAiBatch,
             onDismiss = { aiSheetOpen = false },
+        )
+    }
+
+    if (playlistSheetOpen) {
+        PlaylistSyncSheet(
+            state = state.playlists,
+            onAdd = viewModel::addPlaylist,
+            onSync = viewModel::syncPlaylists,
+            onToggle = viewModel::setPlaylistEnabled,
+            onDelete = viewModel::deletePlaylist,
+            onSettings = viewModel::setPlaylistSettings,
+            onDismiss = {
+                viewModel.dismissPlaylistNotice()
+                playlistSheetOpen = false
+            },
         )
     }
 

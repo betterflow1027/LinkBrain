@@ -5,6 +5,7 @@
 - 앱 안에 미리 들어 있는 데이터는 없습니다. 처음 열면 0건이고, 가져온 것만 남습니다.
 - 가져오기·공유·분류·검색은 기본적으로 폰 안에서 처리합니다. 링크 목록은 어디로도 보내지 않습니다. 단, 제목 수집용 HTTP 요청과 **사용자가 직접 켜고 키를 등록한 AI 자동 분류**는 해당 사이트/제공자와 통신합니다.
 - 유튜브 링크는 자막을 받아 **핵심 5줄 + 주요 포인트**로 요약해 저장합니다(사용자가 등록한 AI 키 필요).
+- 유튜브 **재생목록**을 연결해 두면 로그인·API 키 없이 RSS 로 새 영상을 주기적으로 받아 보관함에 넣습니다(1.6.0).
 - 앱 안에서 새 버전을 확인하고 내려받아 바로 설치할 수 있습니다.
 
 ## 화면과 기능
@@ -26,6 +27,7 @@
 | 자동 분류 | 도메인/경로 규칙 + 제목·설명 키워드로 카테고리와 세부 태그를 정하고, 사용자 규칙이 있으면 그것으로 덮어씀 |
 | AI 자동 분류 | 내 Gemini/OpenAI/Claude API 키를 등록하면 링크 20건씩 묶어 카테고리·태그 2~3개·한 줄 요약을 받아 반영. 미분류/전체 일괄, 카드별 1건, 새 링크 자동 분류 |
 | 유튜브 핵심 요약 | 유튜브 링크의 자막(한국어 수동→자동→영어)을 받아 AI 로 `[핵심] 5줄 + [포인트]`를 만들어 `ai_summary` 에 저장. 자막이 없으면 Gemini 키로 영상 자체 분석 |
+| 유튜브 재생목록 연동 | ⋮ 메뉴 → **유튜브 재생목록 연동**. 재생목록 주소(`…?list=PL…`)를 붙여넣으면 RSS 로 새 영상을 받아 보관함에 넣음. 여러 개 등록·재생목록별 이름/태그/카테고리·앱 열 때 자동·백그라운드 1/3/6/12시간·`지금 동기화` |
 | 정렬 | 최신순 ↔ 오래된순 (⋮ 메뉴) |
 | .txt / .json 가져오기 | 우측 하단 pill FAB 또는 ⋮ 메뉴. 대화 내보내기·일반 링크 목록·LinkDeck JSON 백업을 모두 인식 |
 | 공유하기 수신 | 링크 텍스트, 여러 링크가 담긴 텍스트, `.txt`·`.json` 파일(EXTRA_STREAM/clipData, 여러 개)을 받아 임포트. 카카오톡 등이 보내는 포괄 MIME(`*/*`)도 받고, '다른 앱으로 열기'(`ACTION_VIEW`, content://·file://)로도 열림 |
@@ -138,6 +140,23 @@
 - **기존 링크 채우기**: 앱을 열 때마다 이미지가 빈 링크 12개까지 조용히 받아 채웁니다(제목·분류는 건드리지 않음). 한 번 찾아봤는데 없던 링크는 `image_tried_at` 을 남겨 다시 묻지 않습니다. 원할 때는 `⋮ → 정보 다시 가져오기`.
 - **필터**: `FilterChip` 테두리를 걷어내고 밑줄 탭 + `필터 N` 알약 + 태그 구름 시트로 바꿨습니다. 카테고리도 도메인처럼 포함/제외할 수 있습니다(`category IN/NOT IN`).
 
+## 유튜브 재생목록 자동 동기화 (1.6.0)
+
+`data/PlaylistRss.kt` (순수 로직) + `data/PlaylistSync.kt` + `data/PlaylistScheduler.kt` + `ui/PlaylistSyncSheet.kt`
+
+유튜브는 **공개·일부공개** 재생목록에 대해 RSS(Atom) 피드를 제공합니다. 로그인도 API 키도 필요 없습니다.
+
+```
+https://www.youtube.com/feeds/videos.xml?playlist_id=PL…
+```
+
+1. **주소 해석** — `youtube.com/playlist?list=`, `youtube.com/watch?v=…&list=`(모바일·music.youtube 포함), `youtu.be/…?list=`, `list=` 값만 있는 글, `PL…`·`UU…`·`OLAK5uy_…` ID 그대로를 받아 재생목록 ID 를 뽑습니다. `list=` 가 없으면 추가하지 않고 이유를 알려 줍니다.
+2. **피드 해석** — `<entry>` 마다 `yt:videoId`, `title`, `author/name`, `published`, `media:thumbnail` 을 읽고, 없으면 `img.youtube.com/vi/{id}/hqdefault.jpg` 로 채웁니다. XML 라이브러리 없이 정규식 + 엔티티 복원으로 처리해 JVM 테스트로 검증합니다.
+3. **보관함 저장** — 주소를 `UrlUtils.normalize` 로 정리해 `links` 에 넣습니다(`url` UNIQUE + `CONFLICT_IGNORE` 라 몇 번을 동기화해도 중복이 생기지 않음). 발행 시각은 `published` 를 기기 시간대로 바꿔 `timestamp` 로 저장하고, 썸네일은 `image_url` 에 바로 넣어 다시 받지 않습니다. 재생목록에 지정한 태그·카테고리가 있으면 그것을, 없으면 분류기 판단(`영상`)을 씁니다. 사용자가 붙인 이름은 카드 출처 배지(`source_label`)로 보입니다.
+4. **주기 동기화** — 새 라이브러리(WorkManager) 없이 `AlarmManager.setInexactRepeating` + `BroadcastReceiver` 로 1/3/6/12시간마다 한 번씩 읽습니다. 앱을 열 때도 10분에 한 번까지만 자동으로 확인합니다. 재부팅하면 `BOOT_COMPLETED` 로 알람을 다시 잡습니다. 배터리 절약(도즈)·삼성 절전 설정에 따라 몇 분~몇 시간 늦을 수 있어 `지금 동기화` 를 함께 둡니다.
+5. **설정 저장** — `SharedPreferences`(`linkdeck-playlists/playlist_sync_v1`)에 JSON 한 덩어리로 보관합니다. DB 스키마를 올리지 않아 마이그레이션 위험이 없고, 안드로이드 자동 백업에도 함께 실립니다.
+6. **오류 안내** — 404 는 “비공개이거나 삭제된 재생목록”, 403·429 는 “잠시 요청을 막음”, 연결 실패는 “네트워크 확인”, 피드가 아니면 “공개/일부공개인지 확인” 처럼 구분해 시트와 재생목록 줄에 남깁니다.
+
 ## 업데이트
 
 `data/UpdateManager.kt`
@@ -162,6 +181,9 @@ app/src/main/java/com/linkdeck/app/
 │   ├── AiClassifier.kt          # AI 제공자·프롬프트·요청·응답 파싱·재시도·배치
 │   ├── YouTubeParsing.kt        # 유튜브 URL·자막 트랙·XML/JSON3 파싱·요약 프롬프트 (순수 로직, JVM 테스트)
 │   ├── YouTubeSummarizer.kt     # 영상 페이지/자막 GET + AI 요약 요청 (자막 없으면 Gemini 영상 분석)
+│   ├── PlaylistRss.kt           # 재생목록 주소/ID 해석 + RSS(Atom) 해석 (순수 로직, JVM 테스트)
+│   ├── PlaylistSync.kt          # 재생목록 설정 저장(SharedPreferences)·RSS 다운로드·결과 타입
+│   ├── PlaylistScheduler.kt     # AlarmManager 반복 예약 + 동기화/부팅 BroadcastReceiver
 │   ├── BackupFormat.kt          # JSON 백업·TXT·마크다운 내보내기
 │   ├── BackupJson.kt            # JSON 백업 해석(복원), 순수 로직
 │   ├── MiniJson.kt              # 의존성 없는 JSON 파서
@@ -179,6 +201,7 @@ app/src/main/java/com/linkdeck/app/
     ├── LinkSheets.kt            # 도메인·고급필터/규칙/검색 빌더/내보내기 시트
     ├── LinkDetailPanel.kt       # 폴더블 우측 상세 패널
     ├── AiSettingsSheet.kt       # AI 자동 분류 설정 시트·진행률 배너
+    ├── PlaylistSyncSheet.kt     # 유튜브 재생목록 연동 시트(목록·추가·주기·지금 동기화)
     ├── LinkCard.kt              # 컴팩트 카드 · ⋮ 메뉴 · 출처 배지 색
     └── theme/Theme.kt
 tests/                     # 순수 로직 JVM 테스트 하네스
@@ -200,19 +223,22 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 
 릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
-현재 버전: `versionName 1.5.0`, `versionCode 8`.
+현재 버전: `versionName 1.6.0`, `versionCode 9`.
 
 ## 테스트
 
 ```bash
-./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7
+./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7·재생목록 RSS
 ```
 
-안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`UrlUtils.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 230개 검사가 통과합니다.
+안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`PlaylistRss.kt`·`UrlUtils.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt` 와 `tests/Harness.kt` 만
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 269개 검사가 통과합니다.
 
 ## 알려진 한계
 
+- 유튜브 재생목록 RSS 는 재생목록마다 **최신 15개 영상까지만** 알려줍니다. 처음 연결하면 최근 15개가 들어오고, 그보다 오래된 영상은 들어오지 않습니다. `공개`·`일부공개` 재생목록만 읽히고 비공개 재생목록은 404 로 실패합니다.
+- 재생목록 백그라운드 동기화는 `AlarmManager` 반복 알람이라 안드로이드 도즈·제조사 절전 설정에서 늦어질 수 있습니다(앱을 열 때도 확인하므로 보통은 앱을 열면 바로 반영). 힘을 강제 종료하면 알람이 사라져 다음에 앱을 열 때 다시 잡힙니다.
+- 재생목록 설정은 `SharedPreferences` 에 있어 JSON 백업(내보내기)에는 실리지 않습니다. 기기를 바꾸면 재생목록은 다시 등록해야 합니다(들어온 영상 링크는 백업으로 복원됨).
 - 링크 제목 수집은 대상 사이트 응답에 의존합니다. 로그인·자바스크립트·봇 차단 페이지는 제목이 비어 있을 수 있습니다(그 경우 `fetched_at` 만 기록해 같은 링크를 반복 요청하지 않습니다).
 - 1.0.0 에서는 첫 실행 때 앱에 들어 있던 시드 데이터가 보관함을 채웠습니다. 1.1.0 은 보관함을 비우고 새 스키마로 시작합니다(업그레이드 시 이전 보관함은 초기화됩니다).
 - 1.0.0~1.1.0 초기 배포는 디버그 키로 서명했습니다. 1.1.0 릴리스 APK 부터는 전용 릴리스 키로 서명하므로, 디버그 키로 설치한 앱 위에는 덮어쓰기 업데이트가 되지 않습니다(한 번 삭제 후 재설치 필요).

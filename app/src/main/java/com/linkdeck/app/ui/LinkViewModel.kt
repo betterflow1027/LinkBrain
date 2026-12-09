@@ -20,6 +20,10 @@ import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkCounts
 import com.linkdeck.app.data.LinkFilter
 import com.linkdeck.app.data.LinkQuery
+import com.linkdeck.app.data.PlaylistSettings
+import com.linkdeck.app.data.PlaylistSource
+import com.linkdeck.app.data.PlaylistScheduler
+import com.linkdeck.app.data.PlaylistSyncReport
 import com.linkdeck.app.data.SecureKeyStore
 import com.linkdeck.app.data.TxtParser
 import com.linkdeck.app.data.UpdateManager
@@ -80,6 +84,22 @@ data class AiProgress(
 
 data class ShareSheet(val link: Link, val alreadySaved: Boolean)
 
+/** 유튜브 재생목록 연동 시트 상태. */
+data class PlaylistUiState(
+    val loaded: Boolean = false,
+    val items: List<PlaylistSource> = emptyList(),
+    val settings: PlaylistSettings = PlaylistSettings(),
+    /** 전체(또는 한 개) 동기화 진행 중 */
+    val syncing: Boolean = false,
+    /** 재생목록 확인·추가 중 */
+    val adding: Boolean = false,
+    /** 개별 '지금' 누른 재생목록 */
+    val busyIds: Set<String> = emptySet(),
+    /** 시트 안 안내문 */
+    val notice: String? = null,
+    val noticeIsError: Boolean = false,
+)
+
 /** .txt·JSON 가져오기 결과 요약 */
 data class ImportSummary(
     val added: Int,
@@ -114,6 +134,7 @@ data class UiState(
     val aiProgress: AiProgress? = null,
     val aiBusyIds: Set<String> = emptySet(),
     val ytBusyIds: Set<String> = emptySet(),
+    val playlists: PlaylistUiState = PlaylistUiState(),
     val importSummary: ImportSummary? = null,
     val viewMode: ViewMode = ViewMode.LIST,
     val updateInfo: UpdateManager.UpdateInfo? = null,
@@ -171,6 +192,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(loading = false) }
         startAutoFetch(limit = 30)
         fillThumbnails(limit = IMAGE_FILL_PER_LAUNCH)
+        syncPlaylistsOnOpen()
         if (updates.isCheckDue()) checkForUpdate(silent = true)
     }
 
@@ -740,6 +762,141 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         if (!settings.autoClassify || !settings.hasKey) return
         if (aiJob?.isActive == true || _state.value.aiProgress != null) return
         classifyBatch(AiScope.UNCLASSIFIED, silent = true)
+    }
+
+    // ------------------------------------------------------------ 유튜브 재생목록
+
+    /** 재생목록 시트를 열 때 저장된 목록·설정을 읽는다. */
+    fun loadPlaylists() {
+        viewModelScope.launch {
+            val data = repository.playlistData()
+            _state.update {
+                it.copy(
+                    playlists = it.playlists.copy(
+                        loaded = true,
+                        items = data.items,
+                        settings = data.settings,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 주소/ID 를 확인하고 재생목록을 등록한 뒤 바로 한 번 동기화한다. */
+    fun addPlaylist(input: String, label: String, tag: String, category: String) {
+        if (_state.value.playlists.adding) return
+        viewModelScope.launch {
+            _state.update { it.copy(playlists = it.playlists.copy(adding = true, notice = null)) }
+            val result = repository.addPlaylist(input, label, tag, category)
+            _state.update {
+                it.copy(
+                    playlists = it.playlists.copy(
+                        loaded = true,
+                        adding = false,
+                        items = if (result.items.isEmpty()) it.playlists.items else result.items,
+                        notice = result.message,
+                        noticeIsError = !result.ok,
+                    ),
+                )
+            }
+            if (result.added > 0) refresh()
+        }
+    }
+
+    /** 재생목록 하나 또는 전체를 지금 읽는다. */
+    fun syncPlaylists(onlyId: String? = null) {
+        val current = _state.value.playlists
+        if (current.syncing || (onlyId != null && onlyId in current.busyIds)) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    playlists = it.playlists.copy(
+                        syncing = onlyId == null,
+                        busyIds = if (onlyId == null) it.playlists.busyIds else it.playlists.busyIds + onlyId,
+                        notice = null,
+                    ),
+                )
+            }
+            val report = repository.syncPlaylists(onlyId = onlyId, manual = true)
+            _state.update {
+                it.copy(
+                    playlists = it.playlists.copy(
+                        loaded = true,
+                        syncing = false,
+                        busyIds = if (onlyId == null) emptySet() else it.playlists.busyIds - onlyId,
+                        items = if (report.items.isEmpty()) it.playlists.items else report.items,
+                        notice = syncNotice(report),
+                        noticeIsError = report.synced == 0 && report.failed > 0,
+                    ),
+                )
+            }
+            if (report.added > 0) refresh()
+        }
+    }
+
+    private fun syncNotice(report: PlaylistSyncReport): String = when {
+        report.failed > 0 && report.synced == 0 -> report.firstError
+        report.failed > 0 ->
+            "영상 ${report.added}개를 넣었어요. 재생목록 ${report.failed}개는 실패: ${report.firstError}"
+        report.skipped && report.items.isEmpty() -> "등록된 재생목록이 없어요."
+        report.skipped -> "동기화할 재생목록이 없어요(모두 꺼져 있어요)."
+        report.added > 0 -> "영상 ${report.added}개를 보관함에 넣었어요"
+        else -> "새 영상이 없어요(이미 보관함에 있거나 새 영상이 없어요)"
+    }
+
+    fun setPlaylistEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val data = repository.setPlaylistEnabled(id, enabled)
+            _state.update { it.copy(playlists = it.playlists.copy(items = data.items)) }
+        }
+    }
+
+    fun deletePlaylist(id: String) {
+        viewModelScope.launch {
+            val data = repository.deletePlaylist(id)
+            _state.update {
+                it.copy(
+                    playlists = it.playlists.copy(
+                        items = data.items,
+                        notice = "재생목록 연결을 뺐어요. 이미 보관함에 들어온 영상은 그대로 남아요.",
+                        noticeIsError = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun setPlaylistSettings(settings: PlaylistSettings) {
+        viewModelScope.launch {
+            val data = repository.savePlaylistSettings(settings)
+            _state.update { it.copy(playlists = it.playlists.copy(settings = data.settings)) }
+        }
+    }
+
+    fun dismissPlaylistNotice() {
+        _state.update { it.copy(playlists = it.playlists.copy(notice = null)) }
+    }
+
+    /**
+     * 앱을 열 때 조용히 한 번 읽는다(설정이 켜져 있고 10분이 지났을 때만).
+     * 새 영상이 있을 때만 안내를 띄운다. 알람 예약도 여기서 다시 확인한다.
+     */
+    private fun syncPlaylistsOnOpen() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { PlaylistScheduler.reschedule(getApplication(), force = false) }
+            }
+            val report = runCatching { repository.syncPlaylistsOnOpen() }.getOrNull() ?: return@launch
+            if (report.added > 0) {
+                refresh()
+                _state.update {
+                    it.copy(
+                        message = "유튜브 재생목록에서 영상 ${report.added}개를 새로 넣었어요",
+                        playlists = it.playlists.copy(items = report.items),
+                    )
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ 업데이트

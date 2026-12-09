@@ -174,6 +174,198 @@ class LinkRepository(context: Context) {
         db.setYoutubeSummary(id, summary)
     }
 
+    // ------------------------------------------------------------ 유튜브 재생목록 동기화
+
+    private val playlists = PlaylistStore(appContext)
+    private val playlistFetcher = PlaylistFetcher()
+
+    /** 등록된 재생목록과 설정. */
+    suspend fun playlistData(): PlaylistData = withContext(io) { playlists.load() }
+
+    /**
+     * 재생목록을 추가하고 바로 한 번 읽어 보관함에 넣는다.
+     * 주소에서 ID 를 못 뽑거나, 비공개·삭제된 재생목록이면 그 이유를 돌려준다.
+     */
+    suspend fun addPlaylist(
+        input: String,
+        label: String,
+        tag: String,
+        category: String,
+    ): PlaylistAddResult = withContext(io) {
+        val playlistId = YouTubePlaylist.playlistId(input)
+            ?: return@withContext PlaylistAddResult(
+                ok = false,
+                message = "재생목록 주소가 아니에요. 유튜브에서 재생목록을 연 뒤 " +
+                    "주소창의 ?list=PL… 전체를 붙여넣거나 PL… ID 를 넣어 주세요.",
+            )
+        var data = playlists.load()
+        if (data.items.any { it.playlistId == playlistId }) {
+            return@withContext PlaylistAddResult(
+                ok = false,
+                message = "이미 등록된 재생목록이에요.",
+                items = data.items,
+            )
+        }
+        val fetched = playlistFetcher.fetch(playlistId)
+        val feed = fetched.feed
+            ?: return@withContext PlaylistAddResult(false, fetched.error, items = data.items)
+
+        val item = PlaylistSource(
+            id = "pl-${playlistId.takeLast(10)}-${System.currentTimeMillis().toString().takeLast(4)}",
+            playlistId = playlistId,
+            label = label.trim().take(40),
+            tag = tag.trim().take(20),
+            category = category,
+            enabled = true,
+            feedTitle = feed.title,
+        )
+        data = data.copy(items = data.items + item)
+        playlists.save(data)
+        PlaylistScheduler.reschedule(appContext, force = true)
+
+        val report = syncPlaylists(onlyId = item.id, manual = true)
+        val name = item.displayName
+        val message = when {
+            report.failed > 0 -> "「$name」을(를) 추가했지만 영상을 가져오지 못했어요: ${report.firstError}"
+            feed.videos.isEmpty() ->
+                "「$name」 재생목록을 추가했어요. 지금은 영상이 없어요(비어 있거나 공개 범위 밖)."
+            report.added > 0 ->
+                "「$name」 추가 · 영상 ${feed.videos.size}개 중 ${report.added}개를 보관함에 넣었어요"
+            else ->
+                "「$name」 추가 · 영상 ${feed.videos.size}개 모두 이미 보관함에 있어요"
+        }
+        PlaylistAddResult(
+            ok = report.failed == 0,
+            message = message,
+            source = item,
+            added = report.added,
+            total = feed.videos.size,
+            items = report.items,
+        )
+    }
+
+    /**
+     * 등록된 재생목록을 읽어 새 영상을 보관함에 넣는다.
+     * 이미 있는 주소는 [LinkDatabase.insertLinks] 가 건너뛰므로 몇 번을 실행해도 중복되지 않는다.
+     */
+    suspend fun syncPlaylists(onlyId: String? = null, manual: Boolean = false): PlaylistSyncReport =
+        withContext(io) {
+            var data = playlists.load()
+            val targets = data.items.filter { it.enabled && (onlyId == null || it.id == onlyId) }
+            if (targets.isEmpty()) {
+                return@withContext PlaylistSyncReport(items = data.items, skipped = true)
+            }
+            val rules = db.rules()
+            var synced = 0
+            var added = 0
+            var failed = 0
+            var firstError = ""
+            val fresh = ArrayList<PlaylistSource>()
+            for (item in targets) {
+                val now = System.currentTimeMillis()
+                val result = playlistFetcher.fetch(item.playlistId)
+                val feed = result.feed
+                if (feed == null) {
+                    failed++
+                    if (firstError.isBlank()) firstError = result.error
+                    fresh += item.copy(lastSyncAt = now, lastError = result.error)
+                    continue
+                }
+                val rows = feed.videos.map { video -> playlistRow(item, video, rules) }
+                val inserted = if (rows.isEmpty()) 0 else db.insertLinks(rows)
+                synced++
+                added += inserted
+                fresh += item.copy(
+                    lastSyncAt = now,
+                    lastAdded = inserted,
+                    lastError = "",
+                    feedTitle = feed.title.ifBlank { item.feedTitle },
+                )
+            }
+            val merged = fresh.associateBy { it.id }
+            data = data.copy(
+                items = data.items.map { merged[it.id] ?: it },
+                lastRunAt = System.currentTimeMillis(),
+            )
+            playlists.save(data)
+            PlaylistSyncReport(
+                synced = synced,
+                added = added,
+                failed = failed,
+                firstError = firstError,
+                items = data.items,
+            )
+        }
+
+    /**
+     * 앱을 열 때 한 번. `앱 열 때 자동 동기화` 가 켜져 있고, 마지막 실행에서 10분이 지났을 때만 읽는다
+     * (앱을 자주 열어도 유튜브에 같은 요청을 반복하지 않게).
+     */
+    suspend fun syncPlaylistsOnOpen(): PlaylistSyncReport? = withContext(io) {
+        val data = playlists.load()
+        if (!data.settings.autoOnOpen) return@withContext null
+        if (data.items.none { it.enabled }) return@withContext null
+        if (System.currentTimeMillis() - data.lastRunAt < OPEN_THROTTLE_MS) return@withContext null
+        syncPlaylists(manual = false)
+    }
+
+    suspend fun setPlaylistEnabled(id: String, enabled: Boolean): PlaylistData = withContext(io) {
+        val data = playlists.load()
+        val updated = data.copy(items = data.items.map { if (it.id == id) it.copy(enabled = enabled) else it })
+        playlists.save(updated)
+        if (updated.settings.intervalHours > 0) PlaylistScheduler.reschedule(appContext, force = true)
+        updated
+    }
+
+    suspend fun deletePlaylist(id: String): PlaylistData = withContext(io) {
+        val data = playlists.load()
+        val updated = data.copy(items = data.items.filterNot { it.id == id })
+        playlists.save(updated)
+        if (updated.settings.intervalHours > 0) PlaylistScheduler.reschedule(appContext, force = true)
+        updated
+    }
+
+    suspend fun savePlaylistSettings(settings: PlaylistSettings): PlaylistData = withContext(io) {
+        val data = playlists.load()
+        val updated = data.copy(settings = settings)
+        playlists.save(updated)
+        PlaylistScheduler.reschedule(appContext, force = true)
+        updated
+    }
+
+    /** 재생목록 영상 한 개를 보관함에 넣을 값으로 만든다. */
+    private fun playlistRow(
+        item: PlaylistSource,
+        video: PlaylistVideo,
+        rules: List<ClassifyRule>,
+    ): NewLink {
+        val url = UrlUtils.normalize(video.url)
+        val domain = UrlUtils.domainOf(url)
+        val classification = Classifier.classify(
+            url = url,
+            domain = domain,
+            title = video.title,
+            description = "",
+            source = "YouTube",
+            rules = rules,
+        )
+        val tags = buildList {
+            if (item.tag.isNotBlank()) add(item.tag)
+            addAll(classification.tags)
+        }.distinct().take(6)
+        return NewLink(
+            url = url,
+            title = video.title.take(300),
+            source = "YouTube",
+            sourceLabel = item.label.take(40),
+            domain = domain,
+            category = item.category.ifBlank { classification.category },
+            tags = tags,
+            timestamp = PlaylistRss.stamp(video.published).ifBlank { nowStamp() },
+            imageUrl = video.thumbnail,
+        )
+    }
+
     // ------------------------------------------------------------ 내보내기 / 백업
 
     /** 선택한 링크를 JSON 백업 문자열로. API 키·AI 설정은 포함하지 않는다. */
@@ -502,5 +694,8 @@ class LinkRepository(context: Context) {
     companion object {
         /** .txt 한 파일에서 읽을 최대 크기(8MB). 이보다 크면 앞부분만 가져온다. */
         private const val MAX_FILE_BYTES = 8 * 1024 * 1024
+
+        /** 앱을 열 때 자동 동기화를 다시 하지 않는 최소 간격(10분). */
+        private const val OPEN_THROTTLE_MS = 10 * 60 * 1000L
     }
 }
