@@ -61,10 +61,18 @@ class LinkRepository(context: Context) {
 
     suspend fun find(id: String): Link? = withContext(io) { db.findById(id) }
 
-    suspend fun pending(limit: Int): List<Link> = withContext(io) { db.pendingMetadata(limit) }
+    /**
+     * 전체 검토에서 확인할 링크 id (제목 없는 것 먼저, 최신순) — 보관함 **전체**에서 뽑는다.
+     * @param includeFailed true 면 예전 실패 표시를 무시하고 다시 잡는다(수동 `미수집 제목·썸네일 채우기`).
+     */
+    suspend fun pendingIds(includeFailed: Boolean = false): List<String> =
+        withContext(io) { db.pendingIds(includeFailed) }
 
-    /** 대표 이미지가 비어 있는 링크 (앱을 열 때 조용히 채울 대상). */
-    suspend fun pendingThumbnails(limit: Int): List<Link> = withContext(io) { db.pendingThumbnails(limit) }
+    /** id 묶음의 링크를 읽는다(검토 묶음 40건 단위). */
+    suspend fun linksByIds(ids: List<String>): List<Link> = withContext(io) { db.linksByIds(ids) }
+
+    /** 아직 다 채우지 못한 링크 수(검토 후 남은 미수집 안내). */
+    suspend fun incompleteCount(): Int = withContext(io) { db.countIncomplete() }
 
     /**
      * 주소만으로 썸네일이 정해지는 유튜브 링크의 대표 이미지를 네트워크 없이 바로 채운다.
@@ -565,10 +573,13 @@ class LinkRepository(context: Context) {
         val metadata = resolver.resolve(link.openUrl)
         if (metadata == null) {
             db.markFetched(link.id)
+            // 제목도 썸네일도 못 받았다. 이번 회차에서 다시 잡지 않도록 시도 표시를 남긴다(1.8.1).
+            db.markImageTried(link.id)
             return@withContext FetchResult(null, false)
         }
         if (metadata.title.isBlank() && metadata.description.isBlank() && metadata.imageUrl.isBlank()) {
             db.markFetched(link.id)
+            db.markImageTried(link.id)
             return@withContext FetchResult(db.findById(link.id), false)
         }
 
@@ -626,24 +637,13 @@ class LinkRepository(context: Context) {
         )
         // 짧은 주소가 풀린 목적지가 이미 보관함에 있었으면 두 행이 하나로 합쳐진다.
         // 살아남은 행(합쳐졌으면 그쪽)을 다시 읽어 화면에 돌려준다.
-        FetchResult(db.findById(survivorId ?: link.id), true)
-    }
-
-    /**
-     * 이미 있는 링크의 대표 이미지만 새로 받아 채운다.
-     * 제목·요약·분류는 건드리지 않아, 예전 링크의 보던 제목이 바뀌지 않는다.
-     */
-    suspend fun fetchImageOnly(link: Link): Boolean = withContext(io) {
-        if (link.imageUrl.isNotBlank()) return@withContext false
-        val metadata = resolver.resolve(link.openUrl)
-        val image = metadata?.imageUrl.orEmpty()
-        if (image.isBlank()) {
-            // og:image 가 없는 페이지는 다시 물어보지 않도록 시도 표시만 남긴다.
-            db.markImageTried(link.id)
-            return@withContext false
+        val survivor = db.findById(survivorId ?: link.id)
+        // 이번 시도로도 진짜 제목이나 대표 이미지를 얻지 못했으면 시도 표시를 남긴다(1.8.1).
+        // 그래야 앱을 열 때마다 같은 링크를 다시 열지 않고, 사용자가 수동으로 다시 채울 때만 재시도한다.
+        if (survivor != null && (!FullReview.hasRealTitle(survivor) || survivor.imageUrl.isBlank())) {
+            db.markImageTried(survivor.id)
         }
-        db.setImage(link.id, image)
-        true
+        FetchResult(survivor, true)
     }
 
     suspend fun exportJson(): String = withContext(io) {

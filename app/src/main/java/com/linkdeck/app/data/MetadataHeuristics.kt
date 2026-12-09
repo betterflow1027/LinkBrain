@@ -25,8 +25,11 @@ object MetadataHeuristics {
     /**
      * 이런 제목은 페이지가 준 진짜 제목이 아니라 껍데기(로그인·차단·리다이렉트)다.
      * 껍데기를 제목으로 저장하면 나중에 진짜 제목을 받아도 남아 있으므로 걸러 낸다.
+     *
+     * 1.8.1 부터 [FullReview] 가 '수동 전체 검토'에서 다시 잡을 링크를 DB 에서 고를 때도
+     * 이 목록을 쓴다(껍데기 제목이 남은 링크를 놓치지 않게).
      */
-    private val PLACEHOLDER_TITLES = setOf(
+    val PLACEHOLDER_TITLES: Set<String> = setOf(
         "google", "google 검색", "redirecting", "redirecting…", "redirecting...",
         "just a moment...", "just a moment", "attention required! | cloudflare",
         "access denied", "403 forbidden", "404 not found", "page not found", "not found",

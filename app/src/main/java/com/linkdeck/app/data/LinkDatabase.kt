@@ -371,26 +371,40 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         "SELECT * FROM $TABLE WHERE id = ? LIMIT 1", arrayOf(id)
     ).use { c -> if (c.moveToFirst()) c.toLink() else null }
 
-    /** 아직 제목/정보를 가져오지 않은 링크 (최신순). */
-    fun pendingMetadata(limit: Int, retryFailed: Boolean = false): List<Link> {
-        val where = if (retryFailed) "1 = 1" else "fetched_at = 0"
-        // 제목이 없는 링크를 먼저 채운다.
-        return readableDatabase.rawQuery(
-            "SELECT * FROM $TABLE WHERE $where ORDER BY (title = '') DESC, timestamp DESC LIMIT ?",
-            arrayOf(limit.toString())
+    /**
+     * 전체 검토에서 확인할 링크 (제목 없는 것 먼저, 최신순).
+     * 후보를 한 번에 모두 골라 두므로, 실패하는 링크가 있어도 같은 링크를 반복해서 잡지 않는다(1.8.1).
+     * @param includeFailed true 면 예전에 실패 표시(`fetched_at`·`image_tried_at`)가 남은 링크도 다시 잡는다.
+     */
+    fun pendingForReview(includeFailed: Boolean = false): List<Link> {
+        val where = FullReview.whereSql(includeFailed)
+        val rows = readableDatabase.rawQuery(
+            "SELECT * FROM $TABLE WHERE $where",
+            null,
         ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
+        return FullReview.selectForReview(rows, includeFailed)
     }
 
-    /**
-     * 대표 이미지가 아직 없는, 정보를 한 번 받아 둔 링크 (최신순).
-     * 앱을 열 때 몇 개씩 조용히 채워 기존 보관함에도 썸네일이 생기게 한다.
-     */
-    fun pendingThumbnails(limit: Int): List<Link> = readableDatabase.rawQuery(
-        "SELECT * FROM $TABLE WHERE fetched_at <> 0 AND TRIM(image_url) = '' " +
-            "AND image_tried_at = 0 " +
-            "ORDER BY timestamp DESC, id DESC LIMIT ?",
-        arrayOf(limit.toString())
-    ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
+    /** [pendingForReview] 의 id 만(가벼운 목록). */
+    fun pendingIds(includeFailed: Boolean = false): List<String> =
+        pendingForReview(includeFailed).map { it.id }
+
+    /** id 목록의 행을 읽는다. 그 사이 합쳐져 사라진 id 는 결과에서 빠진다. */
+    fun linksByIds(ids: List<String>): List<Link> {
+        if (ids.isEmpty()) return emptyList()
+        val out = ArrayList<Link>(ids.size)
+        for (chunk in ids.chunked(ID_CHUNK)) {
+            val marks = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT * FROM $TABLE WHERE id IN ($marks)",
+                chunk.toTypedArray(),
+            ).use { c -> while (c.moveToNext()) out += c.toLink() }
+        }
+        return out
+    }
+
+    /** 아직 다 채우지 못한 링크 수(제목·썸네일·짧은 주소). 검토를 마친 뒤 남은 수를 안내하는 데 쓴다. */
+    fun countIncomplete(): Int = pendingForReview(includeFailed = true).count { FullReview.isIncomplete(it) }
 
     /**
      * 주소만으로 썸네일 주소가 정해지는 링크(유튜브) 중 아직 이미지가 없는 것.
@@ -405,21 +419,33 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
     ).use { c -> buildList { while (c.moveToNext()) add(c.toLink()) } }
 
     /**
-     * 제목이 비었거나 대표 이미지가 없는 링크를 다시 시도할 수 있게 표시를 되돌린다.
+     * 제목이 비었거나 대표 이미지가 없거나 짧은 주소로 남은 링크의 실패 표시를 되돌린다.
      * `fetched_at`/`image_tried_at` 에 남은 실패 기록이 수동 재시도를 막지 않게 한다.
+     *
+     * 1.8.1 부터는 한 번에 UPDATE 하지 않고, [FullReview.isIncomplete] 로 정확히 고른 행만 되돌린다
+     * (껍데기 제목·짧은 주소 판정은 SQL 로 표현할 수 없어서다).
+     * @return 되돌린 행 수
      */
     fun resetUncollected(): Int {
+        val targets = pendingForReview(includeFailed = true).filter { FullReview.isIncomplete(it) }
+        if (targets.isEmpty()) return 0
         val values = ContentValues().apply {
             put("fetched_at", 0)
             put("image_tried_at", 0)
         }
-        // 한 번의 UPDATE 로 세어, 제목과 썸네일이 둘 다 빈 링크를 두 번 세지 않는다.
-        return writableDatabase.update(
-            TABLE,
-            values,
-            "TRIM(title) = '' OR TRIM(image_url) = ''",
-            null,
-        )
+        val db = writableDatabase
+        var changed = 0
+        db.beginTransaction()
+        try {
+            for (chunk in targets.chunked(ID_CHUNK)) {
+                val marks = chunk.joinToString(",") { "?" }
+                changed += db.update(TABLE, values, "id IN ($marks)", chunk.map { it.id }.toTypedArray())
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return changed
     }
 
     fun all(): List<Link> = readableDatabase.rawQuery(
@@ -934,6 +960,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             resolvedUrl = str("resolved_url"),
             description = str("description"),
             imageUrl = str("image_url"),
+            imageTriedAt = getLong(getColumnIndexOrThrow("image_tried_at")),
             fetchedAt = getLong(getColumnIndexOrThrow("fetched_at")),
             aiSummary = str("ai_summary"),
             aiAt = getLong(getColumnIndexOrThrow("ai_at")),
@@ -946,6 +973,9 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         const val DB_NAME = "linkdeck.db"
         const val DB_VERSION = 9
         private const val TAG = "LinkDatabase"
+
+        /** id IN (...) 조회·갱신을 한 번에 넘기는 최대 id 수(SQLite 변수 한도보다 넉넉히 작게). */
+        private const val ID_CHUNK = 400
         const val TABLE = "links"
         const val RULE_TABLE = "classify_rules"
     }

@@ -122,6 +122,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linkdeck.app.data.Classifier
 import com.linkdeck.app.data.DomainState
 import com.linkdeck.app.data.ExportFormat
+import com.linkdeck.app.data.FullReview
 import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkFilter
 import com.linkdeck.app.data.LinkFlag
@@ -1713,12 +1714,12 @@ private fun FetchBanner(progress: AutoFetchProgress, onStop: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "제목 불러오는 중 ${progress.done}/${progress.total}",
+                text = FullReview.progressText(progress.done, progress.total),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onStop) { Text("멈추기", style = MaterialTheme.typography.labelSmall) }
+            TextButton(onClick = onStop) { Text("중단", style = MaterialTheme.typography.labelSmall) }
         }
         LinearProgressIndicator(
             modifier = Modifier.fillMaxWidth().height(3.dp),

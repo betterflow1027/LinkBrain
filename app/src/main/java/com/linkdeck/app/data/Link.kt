@@ -26,6 +26,8 @@ data class Link(
     val description: String = "",
     /** og:image 등 페이지 대표 이미지 주소. 없으면 빈 문자열. */
     val imageUrl: String = "",
+    /** 대표 이미지를 찾아봤지만 없었던 시각. 0 이면 아직 찾아보지 않음(1.8.1). */
+    val imageTriedAt: Long = 0L,
     val fetchedAt: Long = 0L,
     /** AI 가 만든 한 줄 요약 (ai_summary) */
     val aiSummary: String = "",

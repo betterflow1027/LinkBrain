@@ -1478,6 +1478,9 @@ fun main() {
     check("브라우저 전용 호스트", MetadataHeuristics.isBrowserOnlyHost("www.threads.net"))
     check("일반 호스트는 아님", !MetadataHeuristics.isBrowserOnlyHost("example.com"))
 
+    // ---------------------------------------------------------------- 1.8.1 전체 검토
+    runFullReviewTests()
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
@@ -1584,4 +1587,165 @@ private fun canonicalizeIn(
     val urls = rows.values.map { it.url }
     check("교체·병합 후 UNIQUE(url) 유지", urls.size == urls.toSet().size, urls.toString())
     return existing?.id ?: id
+}
+
+// ---------------------------------------------------------------- 1.8.1 전체 검토
+
+/** 전체 검토 테스트용 링크. 기본값은 '이미 다 채운 링크'. */
+private fun reviewLink(
+    id: String,
+    url: String = "https://example.com/$id",
+    title: String = "제목 $id",
+    imageUrl: String = "https://example.com/$id.jpg",
+    fetchedAt: Long = 1L,
+    imageTriedAt: Long = 0L,
+    timestamp: String = "2026-12-01 10:00",
+): Link = Link(
+    id = id,
+    url = url,
+    date = timestamp.take(10),
+    timestamp = timestamp,
+    title = title,
+    source = "기타",
+    category = "기타",
+    domain = UrlUtils.domainOf(url),
+    imageUrl = imageUrl,
+    imageTriedAt = imageTriedAt,
+    fetchedAt = fetchedAt,
+)
+
+private fun runFullReviewTests() {
+    // 40건 상한 없이 보관함 전체를 후보로 잡는다
+    val fresh = (1..125).map { reviewLink("n$it", fetchedAt = 0, title = "", imageUrl = "") }
+    val done = (1..300).map { reviewLink("d$it") }
+    val selected = FullReview.selectForReview(fresh + done)
+    eq("전체 후보: 40건 상한이 없음", 125, selected.size)
+    check("전체 후보: 40건보다 많다", selected.size > 40, "selected=${selected.size}")
+    check("전체 후보: 이미 채운 링크는 빠진다", selected.none { it.id.startsWith("d") })
+
+    // 한 회차의 묶음: 540건 → 14묶음(마지막 20건), 모든 id 가 정확히 한 번
+    val ids = (1..540).map { "id$it" }
+    val batches = FullReview.batches(ids, 40)
+    eq("묶음 수(540건 / 40)", 14, batches.size)
+    eq("마지막 묶음 크기", 20, batches.last().size)
+    eq("모든 id 확인", ids.size, batches.flatten().size)
+    eq("중복 없이 한 번씩", ids.size, batches.flatten().toSet().size)
+    eq("원래 순서 유지", ids, batches.flatten())
+    eq("빈 목록", 0, FullReview.batches(emptyList<String>(), 40).size)
+    eq("묶음 크기 0 도 안전", 3, FullReview.batches(ids.take(3), 0).size)
+
+    // 무한 반복 없음: 모두 풀리지 않는 링크여도 묶음 수만큼만 돌고 끝난다
+    val failing = ids.take(41)
+    val planned = FullReview.batches(failing, 40)
+    eq("모두 실패해도 반복 없이 2회로 끝", 2, planned.size)
+    val attempts = mutableMapOf<String, Int>()
+    var iterations = 0
+    for (batch in planned) {
+        iterations++
+        for (id in batch) attempts[id] = (attempts[id] ?: 0) + 1
+    }
+    eq("모두 실패해도 41건 모두 한 번씩", 41, attempts.size)
+    check("같은 링크를 두 번 확인하지 않음", attempts.values.all { it == 1 }, attempts.toString())
+    check("회차가 묶음 수를 넘지 않음", iterations == planned.size)
+
+    // 실패 표시와 재시도
+    val failed = reviewLink("f1", title = "", imageUrl = "", fetchedAt = 5_000L, imageTriedAt = 5_000L)
+    check("실패 표시가 있으면 자동 검토에서 빠짐", !FullReview.needsWork(failed))
+    check("실패 표시가 있어도 수동 검토에는 들어옴", FullReview.needsWork(failed, includeFailed = true))
+    check("실패 링크도 남은 미수집으로 셈", FullReview.isIncomplete(failed))
+    val afterReset = failed.copy(fetchedAt = 0L, imageTriedAt = 0L)
+    check("되돌린 뒤에는 자동 검토에 다시 들어옴", FullReview.needsWork(afterReset))
+    check("수동 되돌림 대상(빈 제목)", FullReview.isIncomplete(afterReset))
+
+    val imageOnly = reviewLink("i1", imageUrl = "", fetchedAt = 7_000L)
+    check("썸네일만 빈 링크는 자동 검토 대상", FullReview.needsWork(imageOnly))
+    check(
+        "썸네일 시도 표시가 있으면 자동 검토에서 빠짐",
+        !FullReview.needsWork(imageOnly.copy(imageTriedAt = 9_000L)),
+    )
+    check(
+        "썸네일 시도 표시가 있어도 수동에는 들어옴",
+        FullReview.needsWork(imageOnly.copy(imageTriedAt = 9_000L), includeFailed = true),
+    )
+
+    // 짧은 주소(리다이렉트 껍데기)
+    for ((host, url) in listOf(
+        "share.google" to "https://share.google/abc",
+        "search.app" to "https://search.app/abc",
+        "t.co" to "https://t.co/abc",
+        "naver.me" to "https://naver.me/abc",
+        "bit.ly" to "https://bit.ly/abc",
+    )) {
+        check("짧은 주소 판정: $host", FullReview.isWrapper(url))
+    }
+    check("일반 주소는 짧은 주소가 아님", !FullReview.isWrapper("https://example.com/abc"))
+    val wrapper = reviewLink("w1", url = "https://share.google/abc")
+    check("짧은 주소는 자동 검토 대상", FullReview.needsWork(wrapper))
+    check(
+        "짧은 주소를 풀지 못한 뒤에는 자동 검토에서 빠짐",
+        !FullReview.needsWork(wrapper.copy(imageTriedAt = 9_000L)),
+    )
+    check(
+        "짧은 주소를 풀지 못해도 수동에는 들어옴",
+        FullReview.needsWork(wrapper.copy(imageTriedAt = 9_000L), includeFailed = true),
+    )
+    check("짧은 주소는 남은 미수집으로 셈", FullReview.isIncomplete(wrapper))
+
+    // 제목 판정
+    check("빈 제목", !FullReview.hasRealTitle(reviewLink("t1", title = "")))
+    check("껍데기 제목(Instagram)", !FullReview.hasRealTitle(reviewLink("t2", title = "Instagram")))
+    check("도메인 그 자체 제목", !FullReview.hasRealTitle(reviewLink("t3", title = "example.com")))
+    check("주소가 들어간 제목", !FullReview.hasRealTitle(reviewLink("t4", title = "https://example.com/x")))
+    check("진짜 제목", FullReview.hasRealTitle(reviewLink("t5", title = "고양이 사료 고르는 법")))
+    val placeholder = reviewLink("t6", title = "Instagram")
+    check("껍데기 제목도 자동 검토 대상", FullReview.needsWork(placeholder))
+    check(
+        "껍데기 제목도 시도 표시 뒤에는 자동 검토에서 빠짐",
+        !FullReview.needsWork(placeholder.copy(imageTriedAt = 9_000L)),
+    )
+
+    // 순서: 제목이 빈 링크 먼저, 그다음 최신순
+    val ordered = FullReview.selectForReview(
+        listOf(
+            reviewLink("a", fetchedAt = 0, title = "제목 a", timestamp = "2026-12-01 10:00"),
+            reviewLink("b", fetchedAt = 0, title = "", imageUrl = "", timestamp = "2026-11-01 10:00"),
+            reviewLink("c", fetchedAt = 0, title = "제목 c", timestamp = "2026-12-05 10:00"),
+        ),
+    )
+    eq("제목 없는 링크 먼저", listOf("b", "c", "a"), ordered.map { it.id })
+
+    // DB 조회 조건
+    val auto = FullReview.whereSql(includeFailed = false)
+    val manual = FullReview.whereSql(includeFailed = true)
+    for (host in listOf("share.google", "search.app", "t.co", "naver.me", "bit.ly")) {
+        check("자동 WHERE 에 $host", auto.contains("://$host"))
+        check("수동 WHERE 에 $host", manual.contains("://$host"))
+    }
+    check("자동 WHERE 는 안 받은 링크를 잡는다", auto.contains("fetched_at = 0"))
+    check(
+        "자동 WHERE 는 실패 표시를 뺀다",
+        auto.contains("image_tried_at = 0") && !auto.contains("image_tried_at <> 0"),
+    )
+    check(
+        "수동 WHERE 는 빈 제목·빈 썸네일을 잡는다",
+        manual.contains("TRIM(title) = ''") && manual.contains("TRIM(image_url) = ''"),
+    )
+    check("수동 WHERE 는 껍데기 제목을 잡는다", manual.contains("LOWER(TRIM(title)) = 'instagram'"))
+    check("수동 WHERE 는 도메인 그 자체 제목을 잡는다", manual.contains("LOWER(TRIM(title)) = LOWER(domain)"))
+    check("수동 WHERE 에는 실패 표시 조건이 없다", !manual.contains("image_tried_at"))
+
+    // 남은 미수집 수
+    eq(
+        "남은 미수집 계산",
+        2,
+        listOf(fresh.first(), reviewLink("ok"), imageOnly).count { FullReview.isIncomplete(it) },
+    )
+
+    // 안내 문구
+    eq("진행 문구", "전체 검토 중 125 / 540", FullReview.progressText(125, 540))
+    eq(
+        "완료 문구",
+        "전체 검토 완료: 117건 보완 완료 (남은 미수집 8건)",
+        FullReview.doneMessage(117, 8),
+    )
 }

@@ -17,6 +17,7 @@
 #   app/src/main/java/com/linkdeck/app/data/SchemaUpgrade.kt
 #   app/src/main/java/com/linkdeck/app/data/PlaylistLibrary.kt
 #   app/src/main/java/com/linkdeck/app/data/UrlCanonical.kt
+#   app/src/main/java/com/linkdeck/app/data/FullReview.kt
 #   tests/Harness.kt
 #
 # 사용법: ./tests/run-tests.sh
@@ -62,6 +63,7 @@ mkdir -p "$OUT"
   "$ROOT/app/src/main/java/com/linkdeck/app/data/SchemaUpgrade.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/PlaylistLibrary.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/UrlCanonical.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/FullReview.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/PlaylistRss.kt" \
   "$ROOT/tests/Harness.kt"
 

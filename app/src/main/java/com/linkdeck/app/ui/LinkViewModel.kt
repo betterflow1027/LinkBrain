@@ -15,6 +15,7 @@ import com.linkdeck.app.data.AiUpdate
 import com.linkdeck.app.data.ClassifyRule
 import com.linkdeck.app.data.DomainState
 import com.linkdeck.app.data.ExportFormat
+import com.linkdeck.app.data.FullReview
 import com.linkdeck.app.data.ImportResult
 import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkCounts
@@ -200,7 +201,6 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var autoFetchJob: Job? = null
     private var aiJob: Job? = null
-    private var imageJob: Job? = null
 
     init {
         _state.update {
@@ -226,8 +226,8 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         loadPlaylists()
         // 유튜브 썸네일은 주소만으로 정해지므로 네트워크 없이 먼저 채운다(1.7.0).
         if (runCatching { repository.backfillOfflineThumbnails() }.getOrDefault(0) > 0) refresh()
-        startAutoFetch(limit = AUTO_FETCH_BATCH)
-        fillThumbnails(limit = IMAGE_FILL_PER_LAUNCH)
+        // 남은 링크를 40건에서 멈추지 않고 끝까지 검토한다(1.8.1).
+        startAutoFetch()
         syncPlaylistsOnOpen()
         if (updates.isCheckDue()) checkForUpdate(silent = true)
     }
@@ -484,33 +484,6 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
             current.copy(includeFlags = include, excludeFlags = exclude)
         }
         viewModelScope.launch { refresh() }
-    }
-
-    /**
-     * 대표 이미지가 없는 링크 몇 개를 조용히 채운다.
-     * 1.5.0 으로 올린 기존 보관함에도 썸네일이 생기도록, 앱을 열 때마다 조금씩만 받는다.
-     * 실패해도 아무 안내를 띄우지 않고(다음에 다시 시도), 제목·분류는 건드리지 않는다.
-     */
-    private fun fillThumbnails(limit: Int) {
-        if (imageJob?.isActive == true) return
-        imageJob = viewModelScope.launch {
-            val pending = repository.pendingThumbnails(limit)
-            if (pending.isEmpty()) return@launch
-            val gate = Semaphore(3)
-            var changed = 0
-            coroutineScope {
-                pending.map { link ->
-                    async {
-                        gate.withPermit {
-                            if (isActive && runCatching { repository.fetchImageOnly(link) }.getOrDefault(false)) {
-                                changed++
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
-            if (changed > 0) refresh()
-        }
     }
 
     // ------------------------------------------------------------ 분류 규칙
@@ -1151,109 +1124,123 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 제목이 비어 있는 링크를 자동으로 채운다 (앱이 열려 있는 동안만).
+     * 보관함 **전체**를 한 번 검토한다 (1.8.1).
      *
-     * 한 건씩 350ms 쉬어 가던 방식을 버리고 6개씩 동시에 받는다.
-     * 진행률은 끝난 건수로 세고, 5건마다 화면을 새로 고친다.
+     * 1.8.0 까지는 앱을 열 때 40건만 받아 제목·썸네일이 남았다. 이제는
+     *  - 검토할 후보를 한 번에 모두 뽑아 두고([FullReview.pendingIds]),
+     *  - 40건 묶음으로 나눠 끝까지 한 번씩 확인한다(10건마다 화면을 새로 고침).
+     * 후보 목록을 다시 묻지 않으므로, 404·로그인 벽처럼 풀리지 않는 링크가 있어도
+     * 같은 링크를 반복해서 잡는 일이 없다. 실패한 링크에는 이번 회차 표시를 남겨
+     * 다음 자동 검토에서는 빠지고, ⋮ → `미수집 제목·썸네일 채우기` 로만 다시 잡힌다.
+     *
+     * @param manual true 면 실패 표시를 먼저 되돌린 뒤 다시 잡는다(수동 채우기).
      */
-    fun startAutoFetch(limit: Int = AUTO_FETCH_BATCH) {
-        if (autoFetchJob?.isActive == true) return
+    private fun startFullReview(manual: Boolean) {
+        if (autoFetchJob?.isActive == true) {
+            if (manual) _state.update { it.copy(message = "이미 전체 검토가 진행 중이에요") }
+            return
+        }
         autoFetchJob = viewModelScope.launch {
-            val pending = repository.pending(limit)
-            if (pending.isEmpty()) return@launch
-            _state.update { it.copy(autoFetch = AutoFetchProgress(0, pending.size)) }
-            val done = AtomicInteger(0)
-            val success = AtomicInteger(0)
-            val gate = Semaphore(AUTO_FETCH_CONCURRENCY)
+            if (manual) {
+                runCatching { repository.resetUncollected() }
+                // 유튜브 썸네일은 주소만으로 정해지므로 네트워크를 쓰기 전에 먼저 채운다.
+                runCatching { repository.backfillOfflineThumbnails() }
+            }
+            val ids = runCatching { repository.pendingIds(includeFailed = manual) }.getOrDefault(emptyList())
+            if (ids.isEmpty()) {
+                if (manual) {
+                    refresh()
+                    _state.update { it.copy(message = "다시 채울 링크가 없어요") }
+                }
+                _state.update { it.copy(autoFetch = null) }
+                return@launch
+            }
+
+            val total = ids.size
+            _state.update { it.copy(autoFetch = AutoFetchProgress(0, total)) }
+            val finished = AtomicInteger(0)
+            val improved = AtomicInteger(0)
             try {
-                coroutineScope {
-                    pending.map { link ->
-                        async {
-                            gate.withPermit {
-                                if (!isActive) return@withPermit
-                                _state.update { it.copy(fetchingIds = it.fetchingIds + link.id) }
-                                val result = try {
-                                    repository.fetchMetadata(link)
-                                } finally {
-                                    _state.update { it.copy(fetchingIds = it.fetchingIds - link.id) }
+                for (batch in FullReview.batches(ids, AUTO_FETCH_BATCH)) {
+                    if (!isActive) break
+                    val rows = withContext(Dispatchers.IO) { repository.linksByIds(batch) }
+                    // 10건마다 화면을 새로 고쳐, 제목·최종 도메인·썸네일이 실시간으로 나타나게 한다.
+                    for (chunk in rows.chunked(REFRESH_EVERY)) {
+                        if (!isActive) break
+                        val gate = Semaphore(AUTO_FETCH_CONCURRENCY)
+                        coroutineScope {
+                            chunk.map { link ->
+                                async {
+                                    gate.withPermit {
+                                        if (!isActive) return@withPermit
+                                        _state.update { s ->
+                                            s.copy(fetchingIds = s.fetchingIds + link.id)
+                                        }
+                                        val ok = try {
+                                            repository.fetchMetadata(link).success
+                                        } finally {
+                                            _state.update { s ->
+                                                s.copy(fetchingIds = s.fetchingIds - link.id)
+                                            }
+                                        }
+                                        if (ok) improved.incrementAndGet()
+                                    }
                                 }
-                                if (result.success) success.incrementAndGet()
-                                val finished = done.incrementAndGet()
-                                _state.update {
-                                    it.copy(autoFetch = AutoFetchProgress(finished, pending.size))
-                                }
-                                if (finished % 5 == 0) refresh()
-                            }
+                            }.awaitAll()
                         }
-                    }.awaitAll()
+                        finished.addAndGet(chunk.size)
+                        _state.update { it.copy(autoFetch = AutoFetchProgress(finished.get(), total)) }
+                        refresh()
+                    }
+                    // 확인하는 사이 다른 링크로 합쳐져 사라진 건은 건너뛴 것으로 세어
+                    // 진행률이 100% 에서 멈춰 보이지 않게 한다.
+                    val vanished = batch.size - rows.size
+                    if (vanished > 0) {
+                        finished.addAndGet(vanished)
+                        _state.update { it.copy(autoFetch = AutoFetchProgress(finished.get(), total)) }
+                    }
                 }
             } finally {
-                // 중단되었을 때도 카드의 로딩 표시는 반드시 뗀다(중단 시 상태 정리는 stopAutoFetch 담당).
+                // 중단되었을 때도 카드의 로딩 표시는 반드시 뗀다.
                 _state.update { it.copy(fetchingIds = emptySet()) }
             }
+            if (!isActive) return@launch
+
             refresh()
-            val fetched = success.get()
+            val improvedCount = improved.get()
+            val remaining = runCatching { repository.incompleteCount() }.getOrDefault(0)
             _state.update {
                 it.copy(
                     autoFetch = null,
-                    message = if (fetched > 0) "제목 ${fetched}개를 새로 불러왔어요" else it.message,
+                    message = if (improvedCount > 0 || manual) {
+                        FullReview.doneMessage(improvedCount, remaining)
+                    } else {
+                        it.message
+                    },
                 )
             }
             maybeAutoClassify()
         }
     }
 
-    /**
-     * ⋮ 메뉴의 `미수집 제목·썸네일 채우기` (1.8.0).
-     *
-     * 예전에는 '제목 40개 불러오기'와 '미수집 다시 채우기'가 따로 있었지만 하나로 합쳤다.
-     * - 아직 한 번도 받지 않은 링크(`fetched_at = 0`)가 있으면 그것부터 40건씩 받는다.
-     * - 없으면 제목·썸네일이 비어 있는 링크의 실패 표시(`fetched_at`·`image_tried_at`)를 되돌리고 다시 받는다.
-     */
-    fun fillMissing() {
-        if (autoFetchJob?.isActive == true) return
-        viewModelScope.launch {
-            val pending = withContext(Dispatchers.IO) { runCatching { repository.pending(1) }.getOrDefault(emptyList()) }
-            if (pending.isEmpty()) {
-                val prepared = runCatching { repository.resetUncollected() }.getOrDefault(0)
-                val thumbed = runCatching { repository.backfillOfflineThumbnails() }.getOrDefault(0)
-                if (thumbed > 0) refresh()
-                _state.update {
-                    it.copy(
-                        message = if (prepared > 0) {
-                            "제목·썸네일을 다시 채울 링크 ${prepared}건을 준비했어요"
-                        } else {
-                            "다시 채울 링크가 없어요"
-                        },
-                    )
-                }
-            }
-            startAutoFetch(limit = AUTO_FETCH_BATCH)
-            fillThumbnails(limit = IMAGE_FILL_PER_LAUNCH)
-        }
+    /** 앱을 열 때·가져오기 직후: 남은 미수집 링크를 40건에서 멈추지 않고 끝까지 검토한다. */
+    fun startAutoFetch() {
+        startFullReview(manual = false)
     }
 
     /**
-     * 제목·썸네일이 비어 있는 링크의 실패 표시를 되돌리고 다시 채운다.
-     * 한 번 실패한 링크(`fetched_at`·`image_tried_at`)도 이 버튼으로는 다시 시도한다.
+     * ⋮ 메뉴의 `미수집 제목·썸네일 채우기` (1.8.0, 1.8.1 에서 전체 검토로).
+     *
+     * 누르면 제목·썸네일이 비었거나 짧은 주소로 남은 링크의 실패 표시(`fetched_at`·`image_tried_at`)를
+     * 되돌리고, 보관함 **전체**를 처음부터 끝까지 다시 확인한다.
      */
+    fun fillMissing() {
+        startFullReview(manual = true)
+    }
+
+    /** 제목·썸네일이 비어 있는 링크의 실패 표시를 되돌리고 전체를 다시 채운다. */
     fun retryUncollected() {
-        viewModelScope.launch {
-            val prepared = runCatching { repository.resetUncollected() }.getOrDefault(0)
-            val thumbed = runCatching { repository.backfillOfflineThumbnails() }.getOrDefault(0)
-            if (thumbed > 0) refresh()
-            _state.update {
-                it.copy(
-                    message = if (prepared > 0) {
-                        "제목·썸네일을 다시 채울 링크 ${prepared}건을 준비했어요"
-                    } else {
-                        "다시 채울 링크가 없어요"
-                    },
-                )
-            }
-            startAutoFetch(limit = AUTO_FETCH_BATCH)
-            fillThumbnails(limit = IMAGE_FILL_PER_LAUNCH)
-        }
+        startFullReview(manual = true)
     }
 
     fun stopAutoFetch() {
@@ -1361,7 +1348,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                 ),
             )
         }
-        if (result.added > 0) startAutoFetch(limit = AUTO_FETCH_BATCH)
+        if (result.added > 0) startAutoFetch()
     }
 
     fun dismissImportSummary() {
@@ -1443,8 +1430,8 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         /** 앱을 열 때 제목을 채우는 묶음 크기(1.7.0 에서 30 → 40). */
         private const val AUTO_FETCH_BATCH = 40
 
-        /** 앱을 열 때마다 대표 이미지를 조용히 채우는 건수(1.7.0 에서 12 → 40). */
-        private const val IMAGE_FILL_PER_LAUNCH = 40
+        /** 화면을 새로 고치는 간격(건수). 1.8.1 에서 5 → 10 으로, 묶음(40) 안에서도 한 번 더 갱신한다. */
+        private const val REFRESH_EVERY = 10
 
         private const val KEY_VIEW_MODE = "view_mode"
         private const val KEY_SORT = "sort"

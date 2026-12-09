@@ -37,7 +37,7 @@
 | 정렬 | 최신순 ↔ 오래된순 ↔ **별점 높은 순** (⋮ 메뉴, 마지막 선택을 기억) |
 | .txt / .json 가져오기 | 우측 하단 pill FAB 또는 ⋮ 메뉴. 대화 내보내기·일반 링크 목록·LinkDeck JSON 백업을 모두 인식 |
 | 공유하기 수신 | 링크 텍스트, 여러 링크가 담긴 텍스트, `.txt`·`.json` 파일(EXTRA_STREAM/clipData, 여러 개)을 받아 임포트. 카카오톡 등이 보내는 포괄 MIME(`*/*`)도 받고, '다른 앱으로 열기'(`ACTION_VIEW`, content://·file://)로도 열림 |
-| 제목 채우기 | 카드 `⋮` → 정보 가져오기, ⋮ 메뉴의 **미수집 제목·썸네일 채우기**(1.8.0 에서 두 메뉴를 하나로: 아직 안 받은 링크가 있으면 40건부터 받고, 없으면 비어 있는 제목·썸네일의 실패 기록을 지우고 다시 시도) |
+| 제목 채우기 | 카드 `⋮` → 정보 가져오기, ⋮ 메뉴의 **미수집 제목·썸네일 채우기**(1.8.1 부터 40건에서 멈추지 않고 **보관함 전체**를 끝까지 검토: 진행 배너 `전체 검토 중 N / M` + `중단`, 끝나면 `N건 보완 완료 (남은 미수집 M건)`) |
 | 내보내기 / 백업 | ⋮ 메뉴 → **내보내기 / 백업**: 대상(전체 / 현재 필터·검색 결과) × 형식 3종 — **JSON 백업**(전 필드, 복원용) · **TXT**(읽기용 목록) · **마크다운**(카테고리별 `[제목](URL)`). 파일 저장(SAF) 또는 다른 앱으로 공유 |
 | 복원 | `.json` 백업을 가져오면 태그·AI/유튜브 요약·메모·**별점·깃발**·읽음까지 되살리고 중복 URL 은 건너뜀 |
 | 업데이트 | 하루 1회 자동 확인 + 메뉴의 [업데이트 확인]. 새 버전이 있으면 배너 → 다운로드 → 설치 화면 |
@@ -242,10 +242,10 @@ Room·KSP·KAPT·Hilt 는 쓰지 않았습니다. 의존성은 AndroidX(Compose,
 
 ## 링크 정보 다시 채우기 (1.7.0)
 
-- **유튜브 썸네일**: 앱을 열 때 주소만으로 `img.youtube.com/vi/{id}/hqdefault.jpg` 를 바로 채웁니다(네트워크 없음). 한 번에 40건까지 대표 이미지를 채웁니다.
+- **유튜브 썸네일**: 앱을 열 때 주소만으로 `img.youtube.com/vi/{id}/hqdefault.jpg` 를 바로 채웁니다(네트워크 없음).
 - **share.google · search.app**: OkHttp 가 403·자바스크립트 리다이렉트로 막히면 화면에 보이지 않는 **WebView** 로 한 번 더 열어 최종 주소·제목·og 값을 읽고, 최종 도메인 기준으로 다시 분류합니다(최대 8초).
 - **X(트위터)**: `publish.twitter.com/oembed` 가 빈 본문을 주면 `api.fxtwitter.com/{아이디}/status/{번호}` JSON 으로 트윗 본문·글쓴이·사진/영상 썸네일을 받아 `@아이디: 본문` 으로 저장합니다.
-- ⋮ 메뉴 → **미수집 제목·썸네일 다시 채우기**: `fetched_at`·`image_tried_at` 에 남은 실패 기록을 지우고 40건씩 다시 시도합니다.
+- ⋮ 메뉴 → **미수집 제목·썸네일 채우기**: `fetched_at`·`image_tried_at` 에 남은 실패 기록을 모두 지우고 **보관함 전체**를 다시 확인합니다(1.8.1). 40건 묶음으로 나눠 끝까지 돌고, 10건마다 목록을 새로 고쳐 제목·썸네일이 바로 보입니다. 풀리지 않는 링크는 그 회차에 실패 표시를 남겨 다음 자동 검토에서 빠지고, 이 메뉴를 다시 누를 때만 재시도합니다.
 
 ## 빌드
 
@@ -259,16 +259,16 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 
 릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
-현재 버전: `versionName 1.7.0`, `versionCode 10`.
+현재 버전: `versionName 1.8.1`, `versionCode 12`.
 
 ## 테스트
 
 ```bash
-./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7/v8·별점·깃발·검색 연산자·fxtwitter·재생목록 RSS
+./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7/v8·별점·깃발·검색 연산자·fxtwitter·재생목록 RSS·전체 검토(후보 고르기·묶음·무한 반복 없음)
 ```
 
 안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`PlaylistRss.kt`·`UrlUtils.kt`·`Link.kt`·`LinkMarks.kt`·`SearchQuery.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`BackupFormat.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 387개 검사가 통과합니다.
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 531개 검사가 통과합니다.
 
 ## 알려진 한계
 
