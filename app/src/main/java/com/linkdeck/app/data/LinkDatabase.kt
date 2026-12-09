@@ -43,6 +43,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 ai_summary TEXT NOT NULL DEFAULT '',
                 ai_at INTEGER NOT NULL DEFAULT 0,
                 summary_kind TEXT NOT NULL DEFAULT '',
+                playlist_id TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -54,6 +55,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX idx_links_source ON $TABLE(source)")
         db.execSQL("CREATE INDEX idx_links_domain ON $TABLE(domain)")
         db.execSQL("CREATE INDEX idx_links_category ON $TABLE(category)")
+        db.execSQL("CREATE INDEX idx_links_playlist ON $TABLE(playlist_id)")
         db.execSQL(
             """
             CREATE TABLE $RULE_TABLE (
@@ -119,6 +121,17 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         // 예전 즐겨찾기는 별점 5점으로 옮기고, 이미 있는 컬럼은 건너뛴다.
         if (oldVersion < 8) {
             for (sql in SchemaUpgrade.ratingFlagStatements(columnNames(db, TABLE))) {
+                db.execSQL(sql)
+            }
+        }
+        // v9(1.8.0): 유튜브 탭에서 재생목록별로 모아 보기 위한 playlist_id.
+        // 이미 있는 컬럼이면 ALTER 를 건너뛴다(SchemaUpgrade 가 판단).
+        if (oldVersion < 9) {
+            for (sql in SchemaUpgrade.playlistStatements(columnNames(db, TABLE))) {
+                db.execSQL(sql)
+            }
+            // 예전에 짧은 주소로 저장된 링크는 다시 수집해 진짜 주소로 바꾼다.
+            for (sql in SchemaUpgrade.canonicalUrlStatements(TABLE)) {
                 db.execSQL(sql)
             }
         }
@@ -289,6 +302,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             is LinkFilter.Flagged -> and("flag <> 'none'")
             is LinkFilter.Unread -> and("is_read = 0")
             is LinkFilter.AiSummary -> and("TRIM(ai_summary) <> ''")
+            is LinkFilter.YouTube -> and(PlaylistLibrary.youtubeClause())
             is LinkFilter.BySource -> {
                 and("(source = ? OR source_label LIKE ?)")
                 args.add(filter.source)
@@ -327,6 +341,11 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         if (query.excludeFlags.isNotEmpty()) {
             and("flag NOT IN (${query.excludeFlags.joinToString(",") { "?" }})")
             args.addAll(query.excludeFlags.map { it.key })
+        }
+        // 유튜브 탭에서 고른 재생목록만(고르지 않았으면 조건 없음).
+        PlaylistLibrary.filterClause(query.playlistId)?.let { (clause, values) ->
+            and(clause)
+            args.addAll(values)
         }
 
         SearchQuery.parse(query.search).toSql()?.let { sql ->
@@ -447,6 +466,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                     put("source_label", item.sourceLabel)
                     put("tags", item.tags.joinToString(","))
                     put("image_url", item.imageUrl.trim().take(1000))
+                    put("playlist_id", item.playlistId.trim())
                     put("is_read", 0)
                     put("is_favorite", 0)
                     put("rating", 0)
@@ -456,11 +476,20 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 val row = db.insertWithOnConflict(TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
                 if (row != -1L) {
                     inserted++
-                } else if (item.title.isNotBlank()) {
-                    db.execSQL(
-                        "UPDATE $TABLE SET title = ?, category = ?, tags = ? WHERE url = ? AND title = ''",
-                        arrayOf(item.title, item.category, item.tags.joinToString(","), item.url),
-                    )
+                } else {
+                    // 이미 저장된 유튜브 영상을 재생목록 싱크로 다시 만나면, 비어 있는 playlist_id 만 채운다.
+                    if (item.playlistId.isNotBlank()) {
+                        db.execSQL(
+                            "UPDATE $TABLE SET playlist_id = ? WHERE url = ? AND TRIM(playlist_id) = ''",
+                            arrayOf(item.playlistId, item.url),
+                        )
+                    }
+                    if (item.title.isNotBlank()) {
+                        db.execSQL(
+                            "UPDATE $TABLE SET title = ?, category = ?, tags = ? WHERE url = ? AND title = ''",
+                            arrayOf(item.title, item.category, item.tags.joinToString(","), item.url),
+                        )
+                    }
                 }
             }
             db.setTransactionSuccessful()
@@ -487,6 +516,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             put("source_label", item.sourceLabel)
             put("tags", item.tags.joinToString(","))
             put("image_url", item.imageUrl.trim().take(1000))
+            put("playlist_id", item.playlistId.trim())
             put("is_read", 0)
             put("is_favorite", 0)
             put("rating", 0)
@@ -501,8 +531,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
      * 메타데이터 수집 결과를 반영한다. 단축 링크가 최종 주소로 풀리면 도메인도 최종 도메인으로 바꾸고,
      * 그 기준으로 다시 분류한 카테고리/태그를 함께 저장한다.
      *
+     * 1.8.0 부터는 짧은 주소(share.google·t.co·bit.ly…)가 진짜 목적지로 풀리면 `url` 자체를 그 목적지로
+     * 바꾼다([UrlCanonical]). 바꾼 주소가 이미 보관함에 있으면 두 행을 하나로 합치고 이 행을 지운다.
+     * 로그인·동의·차단 화면에서 끝난 리다이렉트는 원래 주소를 그대로 둔다.
+     *
      * [overwriteTitle] 은 대화 글·껍데기 제목을 웹에서 받은 진짜 제목으로 바꿀 때만 true 다.
      * 이미 웹에서 받아 둔 제목은 그대로 둔다.
+     *
+     * @return 갱신된(또는 합쳐져 살아남은) 링크 id. 링크가 없으면 null.
      */
     fun applyMetadata(
         id: String,
@@ -514,8 +550,32 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         category: String,
         tags: List<String>,
         imageUrl: String = "",
-    ) {
-        val current = findById(id) ?: return
+        /** 리다이렉트가 끝난 원래의 최종 주소(정리 전). `url` 교체 판단에 쓴다. */
+        finalUrlRaw: String = "",
+        /** 최종 페이지의 제목. 로그인·차단 벽 판단에 쓴다. */
+        finalTitle: String = "",
+    ): String? {
+        var current = findById(id) ?: return null
+
+        // 리다이렉트가 진짜 목적지로 풀렸으면 url 자체를 바꾼다(같은 주소가 있으면 합친다).
+        val canonical = if (finalUrlRaw.isNotBlank()) {
+            UrlCanonical.replacement(current.url, finalUrlRaw, finalTitle)
+        } else {
+            null
+        }
+        if (canonical != null) {
+            val survivorId = adoptCanonicalUrl(current, canonical)
+            current = findById(survivorId) ?: return null
+        }
+
+        // 벽(로그인·차단)에서 끝난 리다이렉트의 도메인을 링크 도메인으로 덮어쓰지 않는다.
+        val wall = finalUrlRaw.isNotBlank() && UrlCanonical.isWall(finalUrlRaw, finalTitle)
+        val effectiveDomain = when {
+            canonical != null -> UrlUtils.domainOf(canonical)
+            wall -> current.domain
+            else -> finalDomain
+        }
+
         val updates = ContentValues()
         val cleanTitle = title.trim().take(300)
         if (cleanTitle.isNotBlank() && cleanTitle != current.title &&
@@ -535,8 +595,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         if (cleanImage.isNotBlank() && cleanImage != current.imageUrl) {
             updates.put("image_url", cleanImage)
         }
-        if (finalDomain.isNotBlank() && finalDomain != current.domain) {
-            updates.put("domain", finalDomain)
+        if (effectiveDomain.isNotBlank() && effectiveDomain != current.domain) {
+            updates.put("domain", effectiveDomain)
         }
         if (category.isNotBlank() && category != current.category) {
             updates.put("category", category)
@@ -545,8 +605,70 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             updates.put("tags", tags.joinToString(","))
         }
         updates.put("fetched_at", System.currentTimeMillis())
-        if (updates.size() == 0) return
-        writableDatabase.update(TABLE, updates, "id = ?", arrayOf(id))
+        if (updates.size() > 0) {
+            writableDatabase.update(TABLE, updates, "id = ?", arrayOf(current.id))
+        }
+        return current.id
+    }
+
+    /**
+     * `url` 을 풀린 목적지로 바꾼다. 같은 주소가 이미 있으면 [UrlCanonical.merge] 로 합치고 이 행을 지운다.
+     * `url` 에 UNIQUE 제약이 있어, 합칠 행이 있으면 지우기 전에 덮어쓰지 않는다(먼저 합칠 행 값을 이미 가진
+     * 행을 갱신하고, 그다음 이 행을 지운다).
+     *
+     * @return 살아남은 행의 id
+     */
+    private fun adoptCanonicalUrl(current: Link, target: String): String {
+        val existing = findByUrl(target)
+        if (existing == null) {
+            val cv = ContentValues().apply {
+                put("url", target)
+                put("domain", UrlUtils.domainOf(target))
+                put("source", UrlUtils.sourceFromUrl(target))
+                put("resolved_url", "")
+            }
+            writableDatabase.update(TABLE, cv, "id = ?", arrayOf(current.id))
+            Log.i(TAG, "짧은 주소 교체: ${current.url} → $target")
+            return current.id
+        }
+        if (existing.id == current.id) return current.id
+
+        val merged = UrlCanonical.merge(existing = existing, incoming = current)
+        val cv = ContentValues().apply {
+            put("url", merged.url)
+            put("title", merged.title)
+            put("description", merged.description)
+            put("image_url", merged.imageUrl)
+            put("source", merged.source)
+            put("source_label", merged.sourceLabel)
+            put("domain", merged.domain)
+            put("category", merged.category)
+            put("tags", merged.tags.joinToString(","))
+            put("note", merged.note)
+            put("rating", merged.rating)
+            put("is_favorite", if (merged.rating > 0) 1 else 0)
+            put("flag", merged.flag.key)
+            put("is_read", if (merged.isRead) 1 else 0)
+            put("ai_summary", merged.aiSummary)
+            put("ai_at", merged.aiAt)
+            put("summary_kind", merged.summaryKind)
+            put("playlist_id", merged.playlistId)
+            put("resolved_url", "")
+            put("timestamp", merged.timestamp)
+            put("date", merged.date)
+            put("fetched_at", maxOf(existing.fetchedAt, current.fetchedAt))
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(TABLE, cv, "id = ?", arrayOf(existing.id))
+            db.delete(TABLE, "id = ?", arrayOf(current.id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        Log.i(TAG, "짧은 주소 병합: ${current.url} → $target (${current.id} → ${existing.id})")
+        return existing.id
     }
 
     fun updateClassification(id: String, category: String, tags: List<String>) {
@@ -652,6 +774,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                     put("resolved_url", if (item.resolvedUrl.isBlank()) "" else UrlUtils.normalize(item.resolvedUrl))
                     put("description", item.description.take(500))
                     put("image_url", item.imageUrl.trim().take(1000))
+                    put("playlist_id", item.playlistId.trim())
                     put("ai_summary", item.aiSummary.take(2_000))
                     put("ai_at", if (item.aiSummary.isNotBlank()) now else 0L)
                     put("summary_kind", if (item.aiSummary.isBlank()) "" else item.summaryKind)
@@ -815,12 +938,13 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             aiSummary = str("ai_summary"),
             aiAt = getLong(getColumnIndexOrThrow("ai_at")),
             summaryKind = str("summary_kind"),
+            playlistId = str("playlist_id"),
         )
     }
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 8
+        const val DB_VERSION = 9
         private const val TAG = "LinkDatabase"
         const val TABLE = "links"
         const val RULE_TABLE = "classify_rules"

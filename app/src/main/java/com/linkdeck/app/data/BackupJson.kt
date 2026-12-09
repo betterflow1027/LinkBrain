@@ -29,6 +29,8 @@ data class BackupLink(
     val imageUrl: String = "",
     val aiSummary: String = "",
     val summaryKind: String = "",
+    /** 재생목록 RSS 로 들어온 영상이면 그 재생목록 ID (1.8.0). 예전 백업에는 없다. */
+    val playlistId: String = "",
 )
 
 object BackupJson {
@@ -83,6 +85,7 @@ object BackupJson {
                 imageUrl = str(map, "imageUrl"),
                 aiSummary = str(map, "aiSummary"),
                 summaryKind = str(map, "summaryKind"),
+                playlistId = str(map, "playlistId"),
             )
         }
         return out

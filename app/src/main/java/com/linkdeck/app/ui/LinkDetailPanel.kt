@@ -70,6 +70,7 @@ fun LinkDetailPanel(
     aiBusy: Boolean,
     ytBusy: Boolean,
     onOpenBrowser: () -> Unit,
+    onOpenExternal: () -> Unit,
     onRating: (Int) -> Unit,
     onFlag: (LinkFlag) -> Unit,
     onToggleRead: () -> Unit,
@@ -158,6 +159,7 @@ fun LinkDetailPanel(
                     onCopy = { menuOpen = false; onCopy() },
                     onShare = { menuOpen = false; onShare() },
                     onDelete = { menuOpen = false; onDelete() },
+                    onOpenExternal = { menuOpen = false; onOpenExternal() },
                 )
             }
         }
@@ -287,6 +289,13 @@ fun LinkDetailPanel(
                     Text("AI 재분류")
                 }
             }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onOpenExternal, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("외부 앱으로 열기", style = MaterialTheme.typography.labelLarge)
         }
 
         Spacer(Modifier.height(8.dp))

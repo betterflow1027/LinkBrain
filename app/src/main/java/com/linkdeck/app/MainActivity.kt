@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
         lastShareSignature = savedInstanceState?.getString(KEY_LAST_SHARE)
         setContent {
             LinkDeckTheme {
-                LinkDeckScreen(viewModel = viewModel, onOpenUrl = ::openInCustomTab)
+                LinkDeckScreen(viewModel = viewModel, onOpenUrl = ::openExternalApp)
             }
         }
         handleShareIntent(intent)
@@ -126,6 +126,17 @@ class MainActivity : ComponentActivity() {
         // MIME 이 비었거나 */* 로 오는 경우에는 파일 이름의 확장자로 판단한다.
         val name = fileName(uri)
         return name.isNotBlank() && TEXT_EXTENSIONS.any { name.endsWith(it) }
+    }
+
+    /**
+     * '외부 앱으로 열기'. 기기 기본 브라우저·유튜브·X 앱 등이 열리도록 ACTION_VIEW 로 보낸다.
+     * 받을 앱이 없으면 Custom Tab → 다시 실패하면 아무것도 하지 않는다.
+     */
+    private fun openExternalApp(url: String) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val view = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { startActivity(view) }.isSuccess) return
+        openInCustomTab(url)
     }
 
     /** Chrome Custom Tabs 로 열고, 실패하면 기본 브라우저로 넘긴다. */

@@ -33,6 +33,11 @@ data class Link(
     val aiAt: Long = 0L,
     /** ai_summary 의 종류: ""(없음) · "ai"(AI 분류 요약) · "youtube"(유튜브 핵심 요약) */
     val summaryKind: String = "",
+    /**
+     * 어떤 유튜브 재생목록(RSS)에서 들어온 영상인지(1.8.0).
+     * 재생목록을 거치지 않고 저장된 링크는 빈 문자열.
+     */
+    val playlistId: String = "",
 ) {
     val hasTitle: Boolean get() = title.isNotBlank()
 
@@ -131,6 +136,8 @@ data class NewLink(
     val timestamp: String,
     /** 대표 이미지가 이미 알려진 경우(재생목록 RSS 썸네일). 없으면 빈 문자열. */
     val imageUrl: String = "",
+    /** 재생목록 RSS 로 들어온 영상이면 그 재생목록 ID(1.8.0). */
+    val playlistId: String = "",
 )
 
 /** 목록 정렬. 마지막 값은 1.7.0 에서 더한 '별점 높은 순'. */
@@ -159,6 +166,8 @@ data class LinkQuery(
     val minRatingExcluded: Boolean = false,
     val includeFlags: Set<LinkFlag> = emptySet(),
     val excludeFlags: Set<LinkFlag> = emptySet(),
+    /** 유튜브 탭에서 고른 재생목록. null 이면 그 탭의 모든 유튜브 링크. */
+    val playlistId: String? = null,
 ) {
     val descending: Boolean get() = sort != LinkSort.OLDEST
 }
@@ -173,6 +182,8 @@ sealed class LinkFilter(val label: String) {
     data object Unread : LinkFilter("안 읽음")
     /** AI·유튜브 요약이 있는 링크만. */
     data object AiSummary : LinkFilter("AI 요약")
+    /** 유튜브 링크만 모아 보는 전용 탭(1.8.0). 재생목록 선택은 [LinkQuery.playlistId]. */
+    data object YouTube : LinkFilter("유튜브")
     data class BySource(val source: String) : LinkFilter(source)
     data class ByCategory(val category: String) : LinkFilter(category)
 
@@ -183,6 +194,7 @@ sealed class LinkFilter(val label: String) {
             is Flagged -> "flag"
             is Unread -> "unread"
             is AiSummary -> "ai"
+            is YouTube -> "youtube"
             is BySource -> "src:$source"
             is ByCategory -> "cat:$category"
         }

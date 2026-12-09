@@ -118,6 +118,10 @@ data class UiState(
     val links: List<Link> = emptyList(),
     val counts: LinkCounts = LinkCounts(),
     val filter: LinkFilter = LinkFilter.All,
+    /** 유튜브 탭에서 고른 재생목록. null 이면 그 탭의 유튜브 링크 전부. */
+    val selectedPlaylistId: String? = null,
+    /** 빠른 필터 카드를 펼쳐 두었는지(SharedPreferences 에 기억). */
+    val quickFilterExpanded: Boolean = true,
     val query: String = "",
     val sort: LinkSort = LinkSort.NEWEST,
     val includeDomains: Set<String> = emptySet(),
@@ -203,6 +207,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 viewMode = ViewMode.fromKey(uiPrefs.getString(KEY_VIEW_MODE, null)),
                 sort = LinkSort.fromKey(uiPrefs.getString(KEY_SORT, null)),
+                quickFilterExpanded = uiPrefs.getBoolean(KEY_QUICK_FILTER, true),
             )
         }
         viewModelScope.launch {
@@ -217,6 +222,8 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
         // 보관함은 빈 상태로 시작한다. 첫 실행 시 채우는 시드 데이터는 없다.
         refresh()
         _state.update { it.copy(loading = false) }
+        // 유튜브 탭의 재생목록 알약을 바로 보여줄 수 있게 저장된 목록을 읽어 둔다(1.8.0).
+        loadPlaylists()
         // 유튜브 썸네일은 주소만으로 정해지므로 네트워크 없이 먼저 채운다(1.7.0).
         if (runCatching { repository.backfillOfflineThumbnails() }.getOrDefault(0) > 0) refresh()
         startAutoFetch(limit = AUTO_FETCH_BATCH)
@@ -240,6 +247,7 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                 minRatingExcluded = snapshot.minRatingExcluded,
                 includeFlags = snapshot.includeFlags,
                 excludeFlags = snapshot.excludeFlags,
+                playlistId = if (snapshot.filter is LinkFilter.YouTube) snapshot.selectedPlaylistId else null,
             )
         )
         val counts = repository.counts()
@@ -258,9 +266,32 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectFilter(filter: LinkFilter) {
-        if (_state.value.filter.key == filter.key) return
-        _state.update { it.copy(filter = filter) }
+        val snapshot = _state.value
+        if (snapshot.filter.key == filter.key) return
+        // 유튜브 탭을 벗어나면 고른 재생목록도 풀어, 다른 탭에 재생목록 조건이 남지 않게 한다.
+        val leavingYouTube = snapshot.filter is LinkFilter.YouTube && filter !is LinkFilter.YouTube
+        _state.update {
+            it.copy(
+                filter = filter,
+                selectedPlaylistId = if (leavingYouTube) null else it.selectedPlaylistId,
+            )
+        }
+        if (filter is LinkFilter.YouTube) loadPlaylists()
         viewModelScope.launch { refresh() }
+    }
+
+    /** 유튜브 탭의 재생목록 알약. null 이면 `전체`. */
+    fun selectPlaylist(playlistId: String?) {
+        if (_state.value.selectedPlaylistId == playlistId) return
+        _state.update { it.copy(selectedPlaylistId = playlistId) }
+        viewModelScope.launch { refresh() }
+    }
+
+    /** 빠른 필터 카드를 접거나 펼진다. 다음에 앱을 열어도 같은 상태로 보인다. */
+    fun setQuickFilterExpanded(expanded: Boolean) {
+        if (_state.value.quickFilterExpanded == expanded) return
+        _state.update { it.copy(quickFilterExpanded = expanded) }
+        uiPrefs.edit().putBoolean(KEY_QUICK_FILTER, expanded).apply()
     }
 
     fun onQueryChange(query: String) {
@@ -944,7 +975,9 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deletePlaylist(id: String) {
         viewModelScope.launch {
+            val removedPlaylistId = _state.value.playlists.items.firstOrNull { it.id == id }?.playlistId
             val data = repository.deletePlaylist(id)
+            val clearSelection = removedPlaylistId != null && _state.value.selectedPlaylistId == removedPlaylistId
             _state.update {
                 it.copy(
                     playlists = it.playlists.copy(
@@ -952,8 +985,10 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                         notice = "재생목록 연결을 뺐어요. 이미 보관함에 들어온 영상은 그대로 남아요.",
                         noticeIsError = false,
                     ),
+                    selectedPlaylistId = if (clearSelection) null else it.selectedPlaylistId,
                 )
             }
+            if (clearSelection) refresh()
         }
     }
 
@@ -1165,6 +1200,36 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             maybeAutoClassify()
+        }
+    }
+
+    /**
+     * ⋮ 메뉴의 `미수집 제목·썸네일 채우기` (1.8.0).
+     *
+     * 예전에는 '제목 40개 불러오기'와 '미수집 다시 채우기'가 따로 있었지만 하나로 합쳤다.
+     * - 아직 한 번도 받지 않은 링크(`fetched_at = 0`)가 있으면 그것부터 40건씩 받는다.
+     * - 없으면 제목·썸네일이 비어 있는 링크의 실패 표시(`fetched_at`·`image_tried_at`)를 되돌리고 다시 받는다.
+     */
+    fun fillMissing() {
+        if (autoFetchJob?.isActive == true) return
+        viewModelScope.launch {
+            val pending = withContext(Dispatchers.IO) { runCatching { repository.pending(1) }.getOrDefault(emptyList()) }
+            if (pending.isEmpty()) {
+                val prepared = runCatching { repository.resetUncollected() }.getOrDefault(0)
+                val thumbed = runCatching { repository.backfillOfflineThumbnails() }.getOrDefault(0)
+                if (thumbed > 0) refresh()
+                _state.update {
+                    it.copy(
+                        message = if (prepared > 0) {
+                            "제목·썸네일을 다시 채울 링크 ${prepared}건을 준비했어요"
+                        } else {
+                            "다시 채울 링크가 없어요"
+                        },
+                    )
+                }
+            }
+            startAutoFetch(limit = AUTO_FETCH_BATCH)
+            fillThumbnails(limit = IMAGE_FILL_PER_LAUNCH)
         }
     }
 
@@ -1383,5 +1448,6 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
 
         private const val KEY_VIEW_MODE = "view_mode"
         private const val KEY_SORT = "sort"
+        private const val KEY_QUICK_FILTER = "quick_filter_expanded"
     }
 }

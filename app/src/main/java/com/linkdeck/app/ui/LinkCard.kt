@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -167,6 +168,7 @@ fun SlimLinkRow(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onOpenExternal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember(link.id) { mutableStateOf(false) }
@@ -292,6 +294,7 @@ fun SlimLinkRow(
                         onCopy = onCopy,
                         onShare = onShare,
                         onDelete = onDelete,
+                        onOpenExternal = onOpenExternal,
                     )
                 }
             }
@@ -331,6 +334,7 @@ fun GridLinkCard(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onOpenExternal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember(link.id) { mutableStateOf(false) }
@@ -490,6 +494,7 @@ fun GridLinkCard(
                         onCopy = onCopy,
                         onShare = onShare,
                         onDelete = onDelete,
+                        onOpenExternal = onOpenExternal,
                     )
                 }
             }
@@ -511,6 +516,7 @@ private fun LinkRowMenu(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onOpenExternal: () -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(
@@ -539,6 +545,11 @@ private fun LinkRowMenu(
             onClick = { onDismiss(); onNote() },
         )
         HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("외부 앱으로 열기") },
+            leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenExternal() },
+        )
         DropdownMenuItem(
             text = { Text("주소 복사") },
             leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
@@ -580,6 +591,7 @@ fun CardMenu(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onOpenExternal: () -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(
@@ -608,6 +620,11 @@ fun CardMenu(
             onClick = onNote,
         )
         HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("외부 앱으로 열기") },
+            leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = onOpenExternal,
+        )
         DropdownMenuItem(
             text = { Text("주소 복사") },
             leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },

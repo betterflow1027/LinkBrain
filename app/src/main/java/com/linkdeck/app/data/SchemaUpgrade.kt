@@ -14,6 +14,7 @@ object SchemaUpgrade {
     const val IMAGE_TRIED_COLUMN = "image_tried_at"
     const val RATING_COLUMN = "rating"
     const val FLAG_COLUMN = "flag"
+    const val PLAYLIST_ID_COLUMN = "playlist_id"
 
     /** links 테이블 컬럼 이름들(소문자 비교). */
     fun hasColumn(existingColumns: Collection<String>, column: String): Boolean =
@@ -61,5 +62,36 @@ object SchemaUpgrade {
             "UPDATE $table SET $RATING_COLUMN = ${LinkMarks.MAX_RATING} " +
                 "WHERE is_favorite = 1 AND $RATING_COLUMN = 0"
         )
+    }
+
+    /**
+     * DB v9(1.8.0): 유튜브 탭의 재생목록별 보기를 위해 `playlist_id` 를 더한다.
+     *
+     * - 컬럼이 이미 있으면 ALTER 는 건너뛴다(두 번 실행해도 안전).
+     * - 조회가 `playlist_id = ?` 로 걸리므로 인덱스도 함께 만들되, `IF NOT EXISTS` 로 중복을 피한다.
+     * - 기존 링크는 빈 문자열로 남고, 재생목록 동기화가 다시 그 영상을 만났을 때 채워진다.
+     */
+    fun playlistStatements(
+        existingColumns: Collection<String>,
+        table: String = LINKS_TABLE,
+    ): List<String> = buildList {
+        if (!hasColumn(existingColumns, PLAYLIST_ID_COLUMN)) {
+            add("ALTER TABLE $table ADD COLUMN $PLAYLIST_ID_COLUMN TEXT NOT NULL DEFAULT ''")
+        }
+        add(
+            "CREATE INDEX IF NOT EXISTS idx_links_playlist ON $table($PLAYLIST_ID_COLUMN)"
+        )
+    }
+
+    /**
+     * DB v9(1.8.0): 짧은 주소(`share.google`·`t.co`·`bit.ly`…)로 저장된 예전 링크를 다시 수집하게 한다.
+     *
+     * `fetched_at = 0` 으로 되돌리면 앱을 열 때 제목 수집 큐가 그 링크를 다시 읽고,
+     * 진짜 목적지가 나오면 `url` 자체가 목적지로 바뀌며 짧은 주소가 보관함에서 사라진다.
+     * 진짜 주소로 이미 바뀐 링크는 `domain` 이 짧은 주소가 아니므로 다시 잡히지 않는다.
+     */
+    fun canonicalUrlStatements(table: String = LINKS_TABLE): List<String> {
+        val hosts = UrlCanonical.SHORTENER_HOSTS.joinToString(",") { "'$it'" }
+        return listOf("UPDATE $table SET fetched_at = 0 WHERE domain IN ($hosts)")
     }
 }

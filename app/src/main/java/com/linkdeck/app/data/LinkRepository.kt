@@ -388,6 +388,7 @@ class LinkRepository(context: Context) {
             tags = tags,
             timestamp = PlaylistRss.stamp(video.published).ifBlank { nowStamp() },
             imageUrl = video.thumbnail,
+            playlistId = item.playlistId,
         )
     }
 
@@ -571,10 +572,12 @@ class LinkRepository(context: Context) {
             return@withContext FetchResult(db.findById(link.id), false)
         }
 
-        // 리다이렉트로 풀린 최종 주소도 공유·추적 파라미터를 떼고 저장한다.
+        // 리다이렉트로 풀린 최종 주소. 로그인·동의·차단 화면에서 끝났으면 그 주소는 버리고
+        // 원래 링크 주소를 기준으로 분류한다(1.8.0).
         val touchedUrl = metadata.finalUrl.ifBlank { link.openUrl }
-        val finalUrl = UrlUtils.normalize(touchedUrl)
-        val finalDomain = UrlUtils.domainOf(finalUrl).ifBlank { link.domain }
+        val walled = UrlCanonical.isWall(touchedUrl, metadata.title)
+        val finalUrl = if (walled) UrlUtils.normalize(link.url) else UrlUtils.normalize(touchedUrl)
+        val finalDomain = if (walled) link.domain else UrlUtils.domainOf(finalUrl).ifBlank { link.domain }
 
         // 제목은 웹에서 받은 진짜 제목이 있으면 그것으로. 대화 글·껍데기 제목은 덮어쓴다.
         val replaceTitle = MetadataHeuristics.shouldReplaceTitle(
@@ -587,7 +590,9 @@ class LinkRepository(context: Context) {
         val description = link.description.ifBlank { metadata.description.trim().take(500) }
 
         // 최종 주소가 아직 짧은 링크 껍데기라면 resolvedUrl 로 저장하지 않는다.
+        // (벽에서 끝난 리다이렉트도 저장하지 않는다 — 로그인 화면이 링크의 열 주소가 되면 안 된다.)
         val resolvedUrl = if (
+            !walled &&
             finalUrl.isNotBlank() &&
             finalUrl != link.url &&
             finalUrl != link.resolvedUrl &&
@@ -606,7 +611,7 @@ class LinkRepository(context: Context) {
             source = link.source,
             rules = db.rules(),
         )
-        db.applyMetadata(
+        val survivorId = db.applyMetadata(
             id = link.id,
             title = title,
             overwriteTitle = replaceTitle,
@@ -616,8 +621,12 @@ class LinkRepository(context: Context) {
             category = classification.category,
             tags = classification.tags,
             imageUrl = metadata.imageUrl,
+            finalUrlRaw = touchedUrl,
+            finalTitle = metadata.title,
         )
-        FetchResult(db.findById(link.id), true)
+        // 짧은 주소가 풀린 목적지가 이미 보관함에 있었으면 두 행이 하나로 합쳐진다.
+        // 살아남은 행(합쳐졌으면 그쪽)을 다시 읽어 화면에 돌려준다.
+        FetchResult(db.findById(survivorId ?: link.id), true)
     }
 
     /**

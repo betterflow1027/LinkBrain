@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -124,6 +126,7 @@ import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkFilter
 import com.linkdeck.app.data.LinkFlag
 import com.linkdeck.app.data.LinkSort
+import com.linkdeck.app.data.PlaylistSource
 import com.linkdeck.app.data.UpdateManager
 import kotlinx.coroutines.launch
 import java.io.File
@@ -159,6 +162,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
     var exportSheetOpen by remember { mutableStateOf(false) }
     var updateNotesOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
+    var browserLink by remember { mutableStateOf<Link?>(null) }
     var picker by remember { mutableStateOf(ValuePicker.None) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var queryField by remember { mutableStateOf(TextFieldValue(state.query)) }
@@ -292,6 +296,14 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
     fun openLink(link: Link) {
         viewModel.markRead(link)
         if (state.query.isNotBlank()) viewModel.recordSearch(state.query)
+        // 다른 앱으로 나가지 않고 앱 안 브라우저로 연다(1.8.0).
+        browserLink = link
+    }
+
+    /** 브라우저 탭·카드 메뉴·상세의 '외부 앱으로 열기'. Chrome·YouTube·X 앱으로 넘긴다. */
+    fun openExternal(link: Link) {
+        viewModel.markRead(link)
+        if (state.query.isNotBlank()) viewModel.recordSearch(state.query)
         onOpenUrl(link.openUrl)
     }
 
@@ -335,6 +347,8 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
     val showSearch = searchOpen || state.query.isNotBlank()
     val hasLibrary = state.counts.total > 0
 
+    // 앱 안 브라우저를 덮어쓸 수 있게 전체를 Box 로 감싼다.
+    Box(modifier = Modifier.fillMaxSize()) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
 
@@ -501,19 +515,11 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("제목 없는 링크 40개 정보 불러오기") },
-                                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                                        onClick = {
-                                            menuOpen = false
-                                            viewModel.startAutoFetch(40)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("미수집 제목·썸네일 다시 채우기") },
+                                        text = { Text("미수집 제목·썸네일 채우기") },
                                         leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
                                         onClick = {
                                             menuOpen = false
-                                            viewModel.retryUncollected()
+                                            viewModel.fillMissing()
                                         },
                                     )
                                     HorizontalDivider()
@@ -600,10 +606,27 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                 ) {
                     FilterTabsRow(
                         filter = state.filter,
-                        filterCount = state.activeFilterCount,
                         onSelectFilter = viewModel::selectFilter,
-                        onOpenFilters = { domainSheetOpen = true },
                     )
+                    if (state.filter is LinkFilter.YouTube) {
+                        PlaylistFilterBar(
+                            playlists = state.playlists.items,
+                            selectedPlaylistId = state.selectedPlaylistId,
+                            syncing = state.playlists.syncing,
+                            onSelect = viewModel::selectPlaylist,
+                            onSync = { viewModel.syncPlaylists() },
+                            onManage = {
+                                viewModel.loadPlaylists()
+                                playlistSheetOpen = true
+                            },
+                        )
+                    } else {
+                        QuickFilterCard(
+                            state = state,
+                            viewModel = viewModel,
+                            onOpenFilters = { domainSheetOpen = true },
+                        )
+                    }
                 }
 
                 val autoFetch = state.autoFetch
@@ -634,6 +657,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                 onNote = { noteTarget = it },
                                 onDelete = { deleteTarget = it },
                                 onSummarize = viewModel::summarizeYoutube,
+                                onOpenExternal = ::openExternal,
                             )
                         }
                         VerticalDivider(
@@ -646,6 +670,7 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                             aiBusy = selected != null && selected.id in state.aiBusyIds,
                             ytBusy = selected != null && selected.id in state.ytBusyIds,
                             onOpenBrowser = { selected?.let(::openLink) },
+                            onOpenExternal = { selected?.let(::openExternal) },
                             onRating = { rating -> selected?.let { viewModel.setRating(it, rating) } },
                             onFlag = { flag -> selected?.let { viewModel.setFlag(it, flag) } },
                             onToggleRead = { selected?.let(viewModel::toggleRead) },
@@ -685,11 +710,26 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                 onNote = { noteTarget = it },
                                 onDelete = { deleteTarget = it },
                                 onSummarize = viewModel::summarizeYoutube,
+                                onOpenExternal = ::openExternal,
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+        // 앱 안 브라우저(1.8.0). 카드를 누르면 앱을 벗어나지 않고 이 화면에서 연다.
+        browserLink?.let { link ->
+            InAppBrowserScreen(
+                initialUrl = link.openUrl,
+                title = link.title,
+                onClose = { browserLink = null },
+                onOpenExternal = { url ->
+                    browserLink = null
+                    onOpenUrl(url)
+                },
+            )
         }
     }
 
@@ -1049,20 +1089,18 @@ private fun SearchAssistRows(
 // ---------------------------------------------------------------- 필터 탭
 
 /**
- * 밑줄 탭: 전체 · 안 읽음 · 별점 · 깃발 · AI 요약.
- * 선택된 탭 아래에만 2.5dp 파란 선이 생기고, 오른쪽 끝에 `필터 N` 알약이 붙는다.
+ * 밑줄 탭: 전체 · 안 읽음 · 별점 · 깃발 · 유튜브.
+ * 선택된 탭 아래에만 2.5dp 파란 선이 생긴다. `AI 요약` 은 아래 빠른 필터 카드의 칩으로 옮겼다.
  */
 @Composable
 private fun FilterTabsRow(
     filter: LinkFilter,
-    filterCount: Int,
     onSelectFilter: (LinkFilter) -> Unit,
-    onOpenFilters: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.Bottom,
         ) {
             Row(
                 modifier = Modifier
@@ -1074,10 +1112,8 @@ private fun FilterTabsRow(
                 UnderlineTab("안 읽음", filter is LinkFilter.Unread) { onSelectFilter(LinkFilter.Unread) }
                 UnderlineTab("별점", filter is LinkFilter.Stars) { onSelectFilter(LinkFilter.Stars) }
                 UnderlineTab("깃발", filter is LinkFilter.Flagged) { onSelectFilter(LinkFilter.Flagged) }
-                UnderlineTab("AI 요약", filter is LinkFilter.AiSummary) { onSelectFilter(LinkFilter.AiSummary) }
+                UnderlineTab("유튜브", filter is LinkFilter.YouTube) { onSelectFilter(LinkFilter.YouTube) }
             }
-            Spacer(Modifier.width(6.dp))
-            FilterPillButton(count = filterCount, onClick = onOpenFilters)
         }
         HorizontalDivider(
             thickness = 1.dp,
@@ -1104,7 +1140,7 @@ private fun UnderlineTab(label: String, selected: Boolean, onClick: () -> Unit) 
                     )
                 }
             }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 11.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -1117,33 +1153,336 @@ private fun UnderlineTab(label: String, selected: Boolean, onClick: () -> Unit) 
     }
 }
 
-/** 오른쪽 끝 `필터` 알약. 적용 중인 조건이 있으면 `필터 2` 처럼 개수를 붙인다. */
+// ---------------------------------------------------------------- 빠른 필터 카드
+
+/**
+ * 밑줄 탭 바로 아래의 접히는 필터 카드(1.8.0).
+ *
+ * - 펼치면 별점·깃발 → 카테고리 → 도메인 세 줄을 가로 스크롤로 보여준다.
+ * - 접으면 헤더 한 줄(빠른 필터 · 적용 중 N개 · 펼치기 ▼)만 남아 목록 자리를 거의 쓰지 않는다.
+ * - 접힘/펼침은 SharedPreferences(`linkdeck-ui/quick_filter_expanded`)에 기억한다.
+ */
 @Composable
-private fun FilterPillButton(count: Int, onClick: () -> Unit) {
-    val active = count > 0
+private fun QuickFilterCard(
+    state: UiState,
+    viewModel: LinkViewModel,
+    onOpenFilters: () -> Unit,
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val expanded = state.quickFilterExpanded
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "빠른 필터",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (state.activeFilterCount > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "·  적용 중 ${state.activeFilterCount}개",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = accent,
+                        maxLines = 1,
+                    )
+                    TextButton(
+                        onClick = viewModel::clearAllFilters,
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Text("초기화", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onOpenFilters, modifier = Modifier.size(26.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "필터 전체 보기",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = if (expanded) "접기 ▲" else "펼치기 ▼",
+                    modifier = Modifier
+                        .clickable { viewModel.setQuickFilterExpanded(!expanded) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = accent,
+                    maxLines = 1,
+                )
+            }
+
+            if (!expanded) return@Column
+
+            // 1줄: 별점 · 깃발 · AI 요약
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 3.dp),
+            ) {
+                item {
+                    QuickFilterChip(
+                        label = "★4+",
+                        state = state.ratingState(4),
+                        showSign = false,
+                    ) { viewModel.cycleRatingFilter(4) }
+                }
+                item {
+                    QuickFilterChip(
+                        label = "★5",
+                        state = state.ratingState(5),
+                        showSign = false,
+                    ) { viewModel.cycleRatingFilter(5) }
+                }
+                item {
+                    QuickFilterChip(
+                        label = "${LinkFlag.RED.emoji} ${LinkFlag.RED.label}",
+                        state = state.flagState(LinkFlag.RED),
+                        showSign = false,
+                    ) { viewModel.cycleFlagFilter(LinkFlag.RED) }
+                }
+                item {
+                    QuickFilterChip(
+                        label = "${LinkFlag.BLUE.emoji} ${LinkFlag.BLUE.label}",
+                        state = state.flagState(LinkFlag.BLUE),
+                        showSign = false,
+                    ) { viewModel.cycleFlagFilter(LinkFlag.BLUE) }
+                }
+                item {
+                    QuickFilterChip(
+                        label = "${LinkFlag.WHITE.emoji} ${LinkFlag.WHITE.label}",
+                        state = state.flagState(LinkFlag.WHITE),
+                        showSign = false,
+                    ) { viewModel.cycleFlagFilter(LinkFlag.WHITE) }
+                }
+                item {
+                    QuickFilterChip(
+                        label = "깃발 없음",
+                        state = state.flagState(LinkFlag.NONE),
+                        showSign = false,
+                    ) { viewModel.cycleFlagFilter(LinkFlag.NONE) }
+                }
+                item {
+                    val on = state.filter is LinkFilter.AiSummary
+                    QuickFilterChip(
+                        label = "AI 요약",
+                        state = if (on) DomainState.Include else DomainState.None,
+                        showSign = false,
+                    ) {
+                        viewModel.selectFilter(if (on) LinkFilter.All else LinkFilter.AiSummary)
+                    }
+                }
+            }
+
+            // 2줄: 카테고리 3단계(+포함 → -제외 → 해제)
+            if (state.categoryCounts.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(vertical = 3.dp),
+                ) {
+                    items(state.categoryCounts.keys.toList()) { category ->
+                        QuickFilterChip(
+                            label = category,
+                            state = state.categoryState(category),
+                        ) { viewModel.cycleCategory(category) }
+                    }
+                }
+            }
+
+            // 3줄: 자주 쓰는 도메인 + 전체 보기
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 3.dp),
+            ) {
+                items(state.domains.take(6)) { (domain, _) ->
+                    QuickFilterChip(
+                        label = domain,
+                        state = state.domainState(domain),
+                    ) { viewModel.cycleDomain(domain) }
+                }
+                item {
+                    Surface(
+                        onClick = onOpenFilters,
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = "전체 보기",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 카드 안의 작은 3단계 칩. `+`·`−` 기호를 빼고 별점·깃발에 쓴다. */
+@Composable
+private fun QuickFilterChip(
+    label: String,
+    state: DomainState,
+    showSign: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val accent = when (state) {
+        DomainState.Include -> MaterialTheme.colorScheme.primary
+        DomainState.Exclude -> MaterialTheme.colorScheme.error
+        DomainState.None -> MaterialTheme.colorScheme.onSurface
+    }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        color = if (state == DomainState.None) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            accent.copy(alpha = 0.10f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (state == DomainState.None) MaterialTheme.colorScheme.outlineVariant
+            else accent.copy(alpha = 0.45f),
+        ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = null,
-                modifier = Modifier.size(13.dp),
-                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.width(4.dp))
+            if (showSign && state != DomainState.None) {
+                Text(
+                    text = if (state == DomainState.Include) "+" else "−",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
+                )
+                Spacer(Modifier.width(3.dp))
+            }
             Text(
-                text = if (active) "필터 $count" else "필터",
+                text = label,
                 fontSize = 11.5.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 14.sp,
+                fontWeight = if (state == DomainState.None) FontWeight.Medium else FontWeight.SemiBold,
+                color = accent,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 유튜브 탭 재생목록 바
+
+/**
+ * 유튜브 탭의 재생목록 선택 바(1.8.0).
+ * `전체` + 등록한 재생목록 알약, 오른쪽에 `동기화`·`관리`.
+ * 연결한 재생목록이 없으면 바로 열어 볼 수 있는 안내를 보여준다.
+ */
+@Composable
+private fun PlaylistFilterBar(
+    playlists: List<PlaylistSource>,
+    selectedPlaylistId: String?,
+    syncing: Boolean,
+    onSelect: (String?) -> Unit,
+    onSync: () -> Unit,
+    onManage: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item { TagPill("전체", selected = selectedPlaylistId == null) { onSelect(null) } }
+                items(playlists, key = { it.id }) { source ->
+                    val label = source.displayName
+                    TagPill(
+                        label = if (label.length > 12) label.take(11) + "…" else label,
+                        selected = source.playlistId == selectedPlaylistId,
+                    ) { onSelect(source.playlistId) }
+                }
+            }
+            Spacer(Modifier.width(2.dp))
+            TextButton(
+                onClick = onSync,
+                enabled = playlists.any { it.enabled } && !syncing,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                if (syncing) {
+                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        Icons.Rounded.Sync,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Text("동기화", fontSize = 11.5.sp)
+            }
+            TextButton(
+                onClick = onManage,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text("관리", fontSize = 11.5.sp)
+            }
+        }
+
+        if (playlists.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "재생목록을 연결하면 영상이 재생목록별로 쌓여요",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "공개·일부공개 재생목록 주소만 붙여넣으면 로그인 없이 받아 와요.",
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = onManage,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("연결하기", fontSize = 11.5.sp)
+                    }
+                }
+            }
         }
     }
 }
@@ -1164,6 +1503,7 @@ private fun LinkListPane(
     onNote: (Link) -> Unit,
     onDelete: (Link) -> Unit,
     onSummarize: (Link) -> Unit,
+    onOpenExternal: (Link) -> Unit,
 ) {
     if (state.loading) {
         LoadingState()
@@ -1208,6 +1548,7 @@ private fun LinkListPane(
                     onCopy = { onCopy(link.openUrl) },
                     onShare = { onShare(link) },
                     onDelete = { onDelete(link) },
+                    onOpenExternal = { onOpenExternal(link) },
                 )
             }
         }
@@ -1236,6 +1577,7 @@ private fun LinkListPane(
                 onCopy = { onCopy(link.openUrl) },
                 onShare = { onShare(link) },
                 onDelete = { onDelete(link) },
+                onOpenExternal = { onOpenExternal(link) },
             )
             if (index < state.links.lastIndex) {
                 HorizontalDivider(

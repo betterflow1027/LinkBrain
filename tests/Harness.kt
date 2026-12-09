@@ -1147,6 +1147,253 @@ fun main() {
     check("is:star 아닌 것은 별점 없음", SearchQuery.parse("-is:star").toSql()?.where?.contains("rating = 0") == true)
     check("별점 연산자 없는 검색은 그대로", SearchQuery.parse("고양이").toSql()?.args?.get(0) == "%고양이%")
 
+    // ---------------------------------------------------------------- DB v9 (playlist_id) · 유튜브 탭 (1.8.0)
+    // v9 마이그레이션: 없는 컬럼만 ALTER, 두 번 돌려도 같은 결과
+    val v9Fresh = SchemaUpgrade.playlistStatements(listOf("id", "url", "title"))
+    check(
+        "DB v9 playlist_id 컬럼 추가",
+        v9Fresh.any { it.contains("ALTER TABLE links ADD COLUMN playlist_id TEXT NOT NULL DEFAULT ''") },
+        v9Fresh.toString(),
+    )
+    check(
+        "DB v9 재생목록 인덱스",
+        v9Fresh.any { it.startsWith("CREATE INDEX IF NOT EXISTS idx_links_playlist") },
+        v9Fresh.toString(),
+    )
+    eq("DB v9 새 DB 는 ALTER 1 + 인덱스 1", 2, v9Fresh.size)
+    val v9Again = SchemaUpgrade.playlistStatements(listOf("id", "url", "title", "playlist_id"))
+    check("DB v9 이미 있는 컬럼은 ALTER 생략", v9Again.none { it.startsWith("ALTER TABLE") }, v9Again.toString())
+    eq("DB v9 두 번째 실행은 인덱스만", 1, v9Again.size)
+    check(
+        "DB v9 인덱스는 IF NOT EXISTS",
+        v9Again.all { !it.startsWith("CREATE INDEX") || it.contains("IF NOT EXISTS") },
+    )
+    check(
+        "DB v9 컬럼 이름 대소문자 무시",
+        SchemaUpgrade.playlistStatements(listOf("PLAYLIST_ID")).none { it.startsWith("ALTER TABLE") },
+    )
+    val shortenerSql = SchemaUpgrade.canonicalUrlStatements()
+    check(
+        "DB v9 짧은 주소 링크 다시 수집",
+        shortenerSql.size == 1 && shortenerSql[0].contains("UPDATE links SET fetched_at = 0") &&
+            shortenerSql[0].contains("'share.google'") && shortenerSql[0].contains("'t.co'") &&
+            shortenerSql[0].contains("'naver.me'"),
+        shortenerSql.toString(),
+    )
+    check("짧은 주소 판별 share.google", UrlCanonical.isShortener("https://share.google/abc"))
+    check("짧은 주소 판별 t.co", UrlCanonical.isShortener("https://t.co/abc"))
+    check("짧은 주소 판별 naver.me", UrlCanonical.isShortener("https://naver.me/abc"))
+    check("일반 블로그는 짧은 주소 아님", !UrlCanonical.isShortener("https://blog.example.com/post"))
+
+    // 유튜브 재생목록별 필터
+    val playlistLinks = listOf(
+        playlistTestLink("yt-a", "https://www.youtube.com/watch?v=aaaaaaaaaaa", "PLalpha"),
+        playlistTestLink("yt-b", "https://youtu.be/bbbbbbbbbbb", "PLalpha"),
+        playlistTestLink("yt-c", "https://www.youtube.com/watch?v=ccccccccccc", "PLbeta"),
+        playlistTestLink("yt-none", "https://www.youtube.com/watch?v=ddddddddddd", ""),
+        playlistTestLink("blog", "https://blog.example.com/post", "PLalpha"),
+    )
+    eq("재생목록 전체는 그대로", 5, PlaylistLibrary.filter(playlistLinks, null).size)
+    eq("빈 재생목록 ID 는 전체", 5, PlaylistLibrary.filter(playlistLinks, "  ").size)
+    eq(
+        "PLalpha 만 추리기",
+        listOf("yt-a", "yt-b", "blog"),
+        PlaylistLibrary.filter(playlistLinks, "PLalpha").map { it.id },
+    )
+    eq("PLbeta 만 추리기", listOf("yt-c"), PlaylistLibrary.filter(playlistLinks, "PLbeta").map { it.id })
+    eq("없는 재생목록은 빈 목록", 0, PlaylistLibrary.filter(playlistLinks, "PLnone").size)
+    check("재생목록 일치 판정", PlaylistLibrary.matches(playlistLinks[0], "PLalpha"))
+    check("재생목록 불일치 판정", !PlaylistLibrary.matches(playlistLinks[2], "PLalpha"))
+    check("재생목록 미선택은 모두 일치", PlaylistLibrary.matches(playlistLinks[4], null))
+    eq("재생목록별 개수", mapOf("PLalpha" to 3, "PLbeta" to 1), PlaylistLibrary.counts(playlistLinks))
+    check(
+        "재생목록 필터 절",
+        PlaylistLibrary.filterClause("PLalpha")?.let { it.first == "playlist_id = ?" && it.second == listOf("PLalpha") } == true,
+    )
+    check("재생목록 미선택은 조건 없음", PlaylistLibrary.filterClause(null) == null)
+    check("빈 재생목록 조건 없음", PlaylistLibrary.filterClause(" ") == null)
+    check("유튜브 조건 SQL", PlaylistLibrary.youtubeClause().contains("youtube.com"))
+    check(
+        "유튜브 조건은 resolved_url 도 봄",
+        PlaylistLibrary.youtubeClause().contains("resolved_url"),
+    )
+    check("비어 있는 playlist_id 만 채움", PlaylistLibrary.shouldBackfill("", "PLalpha"))
+    check("이미 있는 playlist_id 는 유지", !PlaylistLibrary.shouldBackfill("PLbeta", "PLalpha"))
+    check("들어오는 쪽이 비면 채우지 않음", !PlaylistLibrary.shouldBackfill("", ""))
+
+    // 유튜브 탭 = 유튜브 링크만
+    eq("유튜브 탭 키", "youtube", LinkFilter.YouTube.key)
+    eq("유튜브 탭 이름", "유튜브", LinkFilter.YouTube.label)
+    check("유튜브 탭은 재생목록 조건을 만족", LinkMarks.matchesFilter(LinkFilter.YouTube, playlistLinks[0]))
+    check("유튜브 탭은 youtu.be 도 포함", LinkMarks.matchesFilter(LinkFilter.YouTube, playlistLinks[1]))
+    check("유튜브 탭은 일반 블로그 제외", !LinkMarks.matchesFilter(LinkFilter.YouTube, playlistLinks[4]))
+
+    // 백업 호환: 예전 백업에는 playlistId 가 없다
+    eq("예전 백업 playlistId 없음", "", BackupJson.parse(BACKUP)?.getOrNull(0)?.playlistId)
+    val playlistBackup = """
+        {"app":"LinkDeck","format":"linkdeck-backup","version":4,"items":[
+          {"url":"https://youtu.be/aaaaaaaaaaa","title":"영상","playlistId":"PLalpha"},
+          {"url":"https://example.com/plain","title":"그냥"}
+        ]}
+    """
+    val playlistRestored = BackupJson.parse(playlistBackup)
+    eq("백업 playlistId 읽기", "PLalpha", playlistRestored?.getOrNull(0)?.playlistId)
+    eq("백업 playlistId 없으면 빈 값", "", playlistRestored?.getOrNull(1)?.playlistId)
+    val exportedPlaylist = BackupFormat.toJson(
+        listOf(playlistTestLink("ld-pl", "https://youtu.be/aaaaaaaaaaa", "PLalpha").copy(title = "영상")),
+    )
+    check("백업 JSON 에 playlistId", exportedPlaylist.contains("\"playlistId\": \"PLalpha\""))
+    eq("백업 왕복 playlistId", "PLalpha", BackupJson.parse(exportedPlaylist)?.firstOrNull()?.playlistId)
+    check("백업 형식 판별 유지", BackupJson.looksLikeBackup(exportedPlaylist))
+    eq("백업 버전 4", 4, BackupFormat.VERSION)
+
+    // ---------------------------------------------------------------- 짧은 주소 → 진짜 주소 교체·병합 (1.8.0)
+    // share.google 이 진짜 목적지로 풀리면 url 자체를 바꾼다
+    eq(
+        "share.google → 진짜 주소",
+        "https://blog.example.com/post/1",
+        UrlCanonical.replacement(
+            "https://share.google/abc123XYZ",
+            "https://blog.example.com/post/1?utm_source=share&si=1",
+        ),
+    )
+    eq(
+        "t.co → 진짜 주소",
+        "https://x.com/jack/status/20",
+        UrlCanonical.replacement("https://t.co/abc", "https://x.com/jack/status/20?s=20"),
+    )
+    eq(
+        "bit.ly → 진짜 주소",
+        "https://example.com/a",
+        UrlCanonical.replacement("https://bit.ly/xyz", "https://example.com/a"),
+    )
+    eq(
+        "naver.me → 진짜 주소",
+        "https://blog.naver.com/blogid/123",
+        UrlCanonical.replacement("https://naver.me/abc", "https://blog.naver.com/blogid/123"),
+    )
+    eq(
+        "m.blog.naver.com 은 blog.naver.com 으로",
+        "https://blog.naver.com/blogid/123",
+        UrlCanonical.replacement("https://naver.me/abc", "https://m.blog.naver.com/blogid/123"),
+    )
+    check(
+        "같은 주소면 그대로",
+        UrlCanonical.replacement("https://example.com/a", "https://www.example.com/a/?utm_source=x") == null,
+    )
+    check(
+        "아직 짧은 주소에 머물면 그대로",
+        UrlCanonical.replacement("https://share.google/x", "https://share.google/x") == null,
+    )
+    check(
+        "bit.ly 가 bit.ly 로 끝나면 그대로",
+        UrlCanonical.replacement("https://bit.ly/a", "https://bit.ly/b") == null,
+    )
+    check("http 가 아니면 그대로", UrlCanonical.replacement("https://bit.ly/a", "javascript:alert(1)") == null)
+
+    // 로그인·동의·차단 벽에서는 원래 주소 유지
+    check("accounts.google.com 은 벽", UrlCanonical.isWall("https://accounts.google.com/v3/signin/identifier?continue=x"))
+    check("nid.naver.com 은 벽", UrlCanonical.isWall("https://nid.naver.com/nidlogin.login"))
+    check("구글 sorry 는 벽", UrlCanonical.isWall("https://www.google.com/sorry/index?continue=https://example.com"))
+    check("consent 는 벽", UrlCanonical.isWall("https://consent.google.com/ml?continue=x"))
+    check(
+        "'Before you continue' 제목은 벽",
+        UrlCanonical.isWall("https://example.com/redirect", "Before you continue to Google"),
+    )
+    check(
+        "'Just a moment' 는 벽",
+        UrlCanonical.isWall("https://example.com/x", "Just a moment..."),
+    )
+    check("로그인 아닌 일반 글은 벽 아님", !UrlCanonical.isWall("https://blog.example.com/login-tips"))
+    check("유튜브 영상은 벽 아님", !UrlCanonical.isWall("https://www.youtube.com/watch?v=aaaaaaaaaaa", "영상 제목"))
+    check(
+        "로그인 벽으로 풀린 share.google 은 그대로",
+        UrlCanonical.replacement(
+            "https://share.google/abc",
+            "https://accounts.google.com/v3/signin/identifier?continue=x",
+        ) == null,
+    )
+    check(
+        "nid.naver.com 으로 풀린 naver.me 는 그대로",
+        UrlCanonical.replacement("https://naver.me/abc", "https://nid.naver.com/nidlogin.login") == null,
+    )
+    check(
+        "제목이 'Before you continue' 면 그대로",
+        UrlCanonical.replacement(
+            "https://share.google/abc",
+            "https://www.example.com/landing",
+            "Before you continue",
+        ) == null,
+    )
+
+    // 같은 주소가 이미 있으면 한 행으로 병합
+    val surviving = markLink("keep", rating = 2, flag = LinkFlag.NONE, timestamp = "2026-12-01 09:00")
+        .copy(
+            url = "https://blog.example.com/post/1",
+            title = "진짜 글",
+            note = "내 메모",
+            tags = listOf("개발"),
+            isRead = false,
+        )
+    val shortRow = markLink("short", rating = 5, flag = LinkFlag.RED, timestamp = "2026-12-05 10:00")
+        .copy(
+            url = "https://share.google/abc",
+            title = "",
+            imageUrl = "https://img.example.com/1.jpg",
+            aiSummary = "[핵심] 요약",
+            summaryKind = "ai",
+            note = "짧은 주소 메모",
+            tags = listOf("공유", "개발"),
+            isRead = true,
+            playlistId = "PLalpha",
+        )
+    val mergedRow = UrlCanonical.merge(existing = surviving, incoming = shortRow)
+    eq("병합: 높은 별점", 5, mergedRow.rating)
+    eq("병합: 깃발 유지", LinkFlag.RED, mergedRow.flag)
+    check("병합: 읽음 OR", mergedRow.isRead)
+    check("병합: 제목 비지 않음", mergedRow.title == "진짜 글")
+    check("병합: 썸네일 채움", mergedRow.imageUrl == "https://img.example.com/1.jpg")
+    check("병합: 요약 채움", mergedRow.aiSummary == "[핵심] 요약" && mergedRow.summaryKind == "ai")
+    eq("병합: 메모 둘 다", "내 메모\n짧은 주소 메모", mergedRow.note)
+    eq("병합: 태그 합집합", listOf("개발", "공유"), mergedRow.tags)
+    eq("병합: 먼저 저장한 시각", "2026-12-01 09:00", mergedRow.timestamp)
+    eq("병합: 재생목록 ID", "PLalpha", mergedRow.playlistId)
+    eq("병합: 살아남는 id", "keep", mergedRow.id)
+    eq("병합: 진짜 주소 유지", "https://blog.example.com/post/1", mergedRow.url)
+
+    // UNIQUE(url) 충돌을 흉내 내는 표에서 교체·병합을 적용
+    val table = linkedMapOf(
+        "keep" to surviving,
+        "short" to shortRow,
+        "other" to markLink("other").copy(url = "https://example.com/other"),
+    )
+    val survivorId = canonicalizeIn(table, "short", "https://blog.example.com/post/1?utm_source=share", "진짜 글")
+    eq("충돌 병합: 살아남는 id", "keep", survivorId)
+    eq("충돌 병합: 짧은 주소 행 삭제", 2, table.size)
+    check("충돌 병합: share.google 사라짐", table.values.none { it.url.contains("share.google") })
+    eq("충돌 병합: 별점 유지", 5, table.getValue("keep").rating)
+    check("충돌 병합: isFavorite 동기", table.getValue("keep").isFavorite)
+    val urls = table.values.map { it.url }
+    eq("충돌 병합: URL 중복 없음", urls.size, urls.toSet().size)
+
+    val single = linkedMapOf(
+        "only" to markLink("only").copy(url = "https://t.co/abc", domain = "t.co", source = "기타"),
+    )
+    val newId = canonicalizeIn(single, "only", "https://x.com/jack/status/20?s=20")
+    eq("단독 교체: id 유지", "only", newId)
+    eq("단독 교체: url 바뀜", "https://x.com/jack/status/20", single.getValue("only").url)
+
+    val wallTable = linkedMapOf(
+        "wall" to markLink("wall").copy(url = "https://share.google/keepme"),
+    )
+    val wallResult = canonicalizeIn(
+        wallTable,
+        "wall",
+        "https://accounts.google.com/v3/signin/identifier?continue=x",
+    )
+    check("벽이면 교체 안 함", wallResult == null)
+    eq("벽이면 짧은 주소 유지", "https://share.google/keepme", wallTable.getValue("wall").url)
+
     // ---------------------------------------------------------------- X 본문 대체(fxtwitter) · 브라우저 재시도
     eq("X 상태 주소 해석", "jack", MetadataHeuristics.xStatus("https://x.com/jack/status/20")?.handle)
     eq("X 글 번호 해석", "20", MetadataHeuristics.xStatus("https://x.com/jack/status/20?s=20")?.id)
@@ -1295,3 +1542,46 @@ private fun markLink(
     rating = rating,
     flag = flag,
 )
+
+/** 재생목록별 보기 테스트에 쓰는 링크. */
+private fun playlistTestLink(id: String, url: String, playlistId: String): Link = Link(
+    id = id,
+    url = url,
+    date = "2026-12-09",
+    timestamp = "2026-12-09 10:00",
+    title = "링크 $id",
+    source = "YouTube",
+    category = "영상",
+    domain = UrlUtils.domainOf(url),
+    playlistId = playlistId,
+)
+
+/**
+ * `url` 교체·병합을 표(맵)에서 흉내 낸다. `LinkDatabase.adoptCanonicalUrl` 과 같은 순서이며,
+ * 마지막에 같은 URL 이 둘이면(UNIQUE 위반) 실패로 잡는다.
+ * @return 살아남은 행의 id, 바꾸지 않았으면 null
+ */
+private fun canonicalizeIn(
+    rows: MutableMap<String, Link>,
+    id: String,
+    finalUrl: String,
+    title: String = "",
+): String? {
+    val current = rows[id] ?: return null
+    val target = UrlCanonical.replacement(current.url, finalUrl, title) ?: return null
+    val existing = rows.values.firstOrNull { it.id != id && it.url == target }
+    if (existing == null) {
+        rows[id] = current.copy(
+            url = target,
+            domain = UrlUtils.domainOf(target),
+            source = UrlUtils.sourceFromUrl(target),
+            resolvedUrl = "",
+        )
+    } else {
+        rows[existing.id] = UrlCanonical.merge(existing, current)
+        rows.remove(id)
+    }
+    val urls = rows.values.map { it.url }
+    check("교체·병합 후 UNIQUE(url) 유지", urls.size == urls.toSet().size, urls.toString())
+    return existing?.id ?: id
+}

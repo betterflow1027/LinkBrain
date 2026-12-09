@@ -80,6 +80,7 @@ object LinkMarks {
         is LinkFilter.Flagged -> link.flag.isSet
         is LinkFilter.Unread -> !link.isRead
         is LinkFilter.AiSummary -> link.summaryText.isNotBlank()
+        is LinkFilter.YouTube -> link.isYouTube
         is LinkFilter.BySource ->
             link.source == filter.source || link.sourceLabel.contains(filter.source, ignoreCase = true)
         is LinkFilter.ByCategory -> link.category == filter.category

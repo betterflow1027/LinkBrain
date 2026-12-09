@@ -35,7 +35,7 @@ object BackupFormat {
 
     const val APP = BackupJson.APP
     const val FORMAT = BackupJson.FORMAT
-    const val VERSION = 3
+    const val VERSION = 4
 
     private val STAMP = "yyyy-MM-dd HH:mm"
 
@@ -68,6 +68,7 @@ object BackupFormat {
                 "imageUrl" to jsonString(link.imageUrl),
                 "aiSummary" to jsonString(link.aiSummary),
                 "summaryKind" to jsonString(link.summaryKind),
+                "playlistId" to jsonString(link.playlistId),
             )
             fields.joinToString(",\n", "    {\n", "\n    }") { (name, value) ->
                 "      " + jsonString(name) + ": " + value
