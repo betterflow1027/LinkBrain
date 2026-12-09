@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit
  *  3) 네이버 블로그 PC 주소는 모바일 주소로 바꿔 읽는다(PC 주소는 제목 없는 껍데기다).
  *  4) Threads 는 일반 브라우저 UA 로는 "Threads" 껍데기만 오므로, Meta 링크 미리보기
  *     크롤러(`facebookexternalhit`) UA 로 글 주소를 한 번 더 읽어 본문·글쓴이·og:image 를 받는다(1.8.2).
+ *  5) Threads `/share/...` 공유 주소는 글쓴이·글 번호가 없어 크롤러가 리다이렉트를 따라가 준 뒤에야
+ *     글 주소를 알 수 있다. 크롤러도 막히면(429) 실제 브라우저(WebView)로 한 번 더 따라간다(1.8.4).
  * 사이트별 규칙은 [MetadataHeuristics] 에 있어 JVM 테스트로 확인한다.
  */
 class MetadataResolver(context: Context) {
@@ -64,8 +66,15 @@ class MetadataResolver(context: Context) {
             }
         }
 
-        // 2) Threads 글 주소는 처음부터 Meta 크롤러 UA 로 읽는다.
-        //    일반 UA 로 받으면 280KB 짜리 껍데기 HTML 만 와서 한 번 더 요청해야 한다.
+        // 2) Threads: `/@글쓴이/post/번호` 는 바로, `/share/...` 공유 주소는 크롤러가 리다이렉트를
+        //    따라가 준 뒤에야 글 주소를 알 수 있다. 둘 다 크롤러 UA 로 먼저 읽어 본다(1.8.2·1.8.4).
+        if (MetadataHeuristics.isThreadsShareUrl(normalized)) {
+            resolveThreads(normalized)?.let { return@withContext it }
+            // 크롤러에게도 429(요청 제한)·껍데기만 오면 실제 브라우저로 글 주소까지 따라간다.
+            resolveThreadsViaBrowser(normalized)?.let { return@withContext it }
+            // 여기서 풀리지 않았으면 아래 일반 경로도 같은 이유로 막힌다. 한 번 더 두드리지 않고 끝낸다.
+            return@withContext null
+        }
         MetadataHeuristics.threadsCanonicalUrl(normalized).takeIf { it.isNotBlank() }?.let { threadsUrl ->
             resolveThreads(threadsUrl)?.let { return@withContext it }
         }
@@ -108,18 +117,49 @@ class MetadataResolver(context: Context) {
      * `og:image` 에 실제 글 이미지를 담아 준다. Threads 가 자기 글을 링크 미리보기로 보여 줄 때
      * 쓰는 경로와 같은 것이라 따로 키나 로그인이 필요 없다.
      *
+     * 1.8.4: `/share/...` 공유 주소도 받는다. 크롤러가 리다이렉트를 따라 `/@글쓴이/post/번호` 로
+     * 넘어가면 [Metadata.finalUrl] 에 그 **짧은 글 주소**를 담아, 저장된 `url` 이 글 주소로 바뀌고
+     * 같은 글을 두 번 넣어도 한 줄로 합쳐지게 한다.
+     *
      * OkHttp 디스크 캐시가 껍데기 응답을 다시 주지 않도록 이 요청만 네트워크로 강제한다.
      */
-    private fun resolveThreads(canonicalUrl: String): Metadata? {
-        val page = fetchHtml(canonicalUrl, THREADS_CRAWLER_UA, forceNetwork = true) ?: return null
+    private fun resolveThreads(threadsUrl: String): Metadata? {
+        val page = fetchHtml(threadsUrl, THREADS_CRAWLER_UA, forceNetwork = true) ?: return null
         val data = MetadataHeuristics.parseThreadsHtml(page.head, page.finalUrl) ?: return null
+        val canonical = MetadataHeuristics.threadsCanonicalUrl(page.finalUrl)
+            .ifBlank { MetadataHeuristics.threadsCanonicalUrl(threadsUrl) }
+            .ifBlank { page.finalUrl }
         return Metadata(
             title = data.title.take(300),
             description = data.description.take(500),
-            finalUrl = canonicalUrl,
+            finalUrl = canonical,
             reachable = true,
             viaOEmbed = false,
             imageUrl = data.imageUrl,
+        )
+    }
+
+    /**
+     * Threads `/share/...` 공유 주소를 실제 브라우저(WebView)로 열어, 리다이렉트가 끝난 주소에서
+     * 글쓴이·글 번호를 얻는다(1.8.4). Threads 가 크롤러에게도 429 를 돌려줄 때만 쓰는 마지막 수단이다.
+     *
+     * 글 주소를 얻으면 그 주소로 크롤러 UA 를 한 번 더 보내 본문·og:image 를 받고,
+     * 그것도 막히면 브라우저가 읽은 제목·이미지로라도 채운다(빈 카드보다 낫다).
+     */
+    private suspend fun resolveThreadsViaBrowser(shareUrl: String): Metadata? {
+        val web = webBrowser.resolve(shareUrl) ?: return null
+        val canonical = MetadataHeuristics.threadsCanonicalUrl(web.finalUrl)
+        if (canonical.isBlank()) return null
+        resolveThreads(canonical)?.let { return it }
+        val title = web.title.trim()
+        if (title.isEmpty() || MetadataHeuristics.isPlaceholderTitle(title, canonical)) return null
+        return Metadata(
+            title = title.take(300),
+            description = web.description.take(500),
+            finalUrl = canonical,
+            reachable = true,
+            viaOEmbed = false,
+            imageUrl = web.imageUrl,
         )
     }
 

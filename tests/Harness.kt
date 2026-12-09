@@ -1487,6 +1487,9 @@ fun main() {
     // ---------------------------------------------------------------- 1.8.3 수집 오류 신고
     runErrorReportTests()
 
+    // ---------------------------------------------------------------- 1.8.4 붙여넣기로 링크 추가
+    runPasteLinksTests()
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
@@ -2064,4 +2067,152 @@ private fun runThreadsTests() {
             threadsSql[0].contains("TRIM(image_url) = ''"),
         threadsSql.toString(),
     )
+
+    // ------------------------------------------------ 1.8.4 `/share/...` 공유 주소
+    check("공유 주소 threads.com/share", MetadataHeuristics.isThreadsShareUrl("https://threads.com/share/BABix4Ssz9"))
+    check(
+        "공유 주소 www.threads.net/share",
+        MetadataHeuristics.isThreadsShareUrl("https://www.threads.net/share/BABix4Ssz9"),
+    )
+    check(
+        "공유 주소에 추적 파라미터가 붙어도 알아봄",
+        MetadataHeuristics.isThreadsShareUrl("https://www.threads.com/share/BABix4Ssz9?xmt=AQG0abc"),
+    )
+    check(
+        "글 주소는 공유 주소 아님",
+        !MetadataHeuristics.isThreadsShareUrl("https://www.threads.com/@choi.openai/post/Dgtx35VEdhc"),
+    )
+    check(
+        "프로필은 공유 주소 아님",
+        !MetadataHeuristics.isThreadsShareUrl("https://www.threads.com/@choi.openai"),
+    )
+    check("글쓴이·글번호 없는 share 는 아님", !MetadataHeuristics.isThreadsShareUrl("https://www.threads.com/share"))
+    check("다른 사이트 share 는 아님", !MetadataHeuristics.isThreadsShareUrl("https://example.com/share/BABix4Ssz9"))
+    eq(
+        "공유 주소는 짧은 글 주소가 없음",
+        "",
+        MetadataHeuristics.threadsCanonicalUrl("https://threads.com/share/BABix4Ssz9"),
+    )
+    check("공유 주소는 아직 풀리지 않은 주소", FullReview.isUnresolvedShare("https://threads.com/share/BABix4Ssz9"))
+    check(
+        "글 주소는 풀린 주소",
+        !FullReview.isUnresolvedShare("https://www.threads.com/@choi.openai/post/Dgtx35VEdhc"),
+    )
+
+    // 공유 주소로 남은 행이 검토 대상에 들어오는지 / 다 채운 행은 빠지는지
+    val shareEmpty = reviewLink(
+        "share-empty",
+        url = "https://threads.com/share/BABix4Ssz9",
+        title = "",
+        imageUrl = "",
+        fetchedAt = 5_000L,
+        imageTriedAt = 5_000L,
+    )
+    check("공유 주소 미수집은 수동 검토 대상", FullReview.needsWork(shareEmpty, includeFailed = true))
+    check("공유 주소 미수집은 자동 검토 대상", FullReview.needsWork(shareEmpty.copy(imageTriedAt = 0L)))
+    check("공유 주소 미수집은 남은 미수집", FullReview.isIncomplete(shareEmpty))
+    check(
+        "자동 WHERE 가 공유 주소를 잡는다",
+        FullReview.whereSql(includeFailed = false).contains("%://www.threads.com/share/%"),
+        FullReview.whereSql(includeFailed = false),
+    )
+    check(
+        "수동 WHERE 도 공유 주소를 잡는다",
+        FullReview.whereSql(includeFailed = true).contains("%://www.threads.net/share/%"),
+        FullReview.whereSql(includeFailed = true),
+    )
+    // 크롤러가 리다이렉트를 못 따라가 제목·썸네일만 받은 행: 앱을 열 때마다 다시 열지 않는다.
+    val shareFilled = reviewLink(
+        "share-filled",
+        url = "https://threads.com/share/BABix4Ssz9",
+        title = "클로드 코드 안티패턴 정리",
+        imageUrl = "https://scontent.example/1.jpg",
+        fetchedAt = 5_000L,
+    )
+    check("제목·썸네일을 받은 공유 주소는 자동 검토에서 빠짐", !FullReview.needsWork(shareFilled))
+    check("제목·썸네일을 받은 공유 주소는 수동 검토에도 안 들어감", !FullReview.needsWork(shareFilled, includeFailed = true))
+    check("제목·썸네일을 받은 공유 주소는 남은 미수집 아님", !FullReview.isIncomplete(shareFilled))
+
+    // 공유 주소가 글 주소로 바뀌면(리다이렉트) url 자체를 짧은 글 주소로 쓴다.
+    eq(
+        "공유 주소가 글 주소로 바뀜",
+        "https://threads.com/@choi.openai/post/Dgtx35VEdhc",
+        UrlCanonical.replacement(
+            "https://threads.com/share/BABix4Ssz9",
+            "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc",
+            "클로드 코드 안티패턴 정리",
+        ),
+    )
+    check(
+        "공유 주소가 그대로 끝나면 url 을 바꾸지 않음",
+        UrlCanonical.replacement("https://threads.com/share/BABix4Ssz9", "https://threads.com/share/BABix4Ssz9") == null,
+    )
+
+    // 신고문: 풀리지 않은 공유 주소는 '단축 주소 미해결'로 짚어 준다.
+    val shareReport = reportLink("share-report", url = "https://threads.com/share/BABix4Ssz9", title = "", imageUrl = "")
+    check(
+        "공유 주소는 단축 주소 미해결",
+        ErrorReport.status(shareReport).contains("단축 주소 미해결"),
+        ErrorReport.status(shareReport),
+    )
+    val resolvedShareReport = reportLink(
+        "share-report-resolved",
+        url = "https://threads.com/share/BABix4Ssz9",
+        resolvedUrl = "https://www.threads.com/@choi.openai/post/Dgtx35VEdhc",
+        title = "클로드 코드 안티패턴 정리",
+    )
+    check(
+        "글 주소로 풀린 공유 주소는 미해결 아님",
+        !ErrorReport.status(resolvedShareReport).contains("단축 주소 미해결"),
+        ErrorReport.status(resolvedShareReport),
+    )
+
+    // ------------------------------------------------ DB v11: 공유 주소 행 다시 수집
+    val shareSql = SchemaUpgrade.threadsShareStatements()
+    check(
+        "DB v11 공유 주소 다시 수집",
+        shareSql.size == 1 &&
+            shareSql[0].startsWith("UPDATE links SET fetched_at = 0, image_tried_at = 0") &&
+            shareSql[0].contains("%://threads.com/share/%") &&
+            shareSql[0].contains("%://www.threads.net/share/%") &&
+            shareSql[0].contains("LOWER(TRIM(title)) = 'threads'") &&
+            shareSql[0].contains("TRIM(image_url) = ''"),
+        shareSql.toString(),
+    )
+}
+
+// ================================================================ 1.8.4 붙여넣기로 링크 추가
+
+private fun runPasteLinksTests() {
+    check("주소 하나", PasteLinks.hasUrl("https://example.com/a"))
+    check("글 안의 주소", PasteLinks.hasUrl("이거 봐 https://example.com/a 좋더라"))
+    check("주소 없음", !PasteLinks.hasUrl("링크가 없는 그냥 메모"))
+    check("빈 글", !PasteLinks.hasUrl("   "))
+
+    eq("한 줄 주소", listOf("https://example.com/a"), PasteLinks.urls("https://example.com/a"))
+    eq(
+        "여러 줄 주소 둘",
+        listOf("https://example.com/a", "https://example.com/b"),
+        PasteLinks.urls("https://example.com/a\nhttps://example.com/b"),
+    )
+    eq(
+        "같은 주소는 한 번",
+        listOf("https://example.com/a"),
+        PasteLinks.urls("https://example.com/a\nhttps://example.com/a/"),
+    )
+    eq(
+        "www·추적 파라미터 정리",
+        listOf("https://example.com/a"),
+        PasteLinks.urls("https://www.example.com/a?utm_source=kakao"),
+    )
+    eq("문장 끝 마침표", listOf("https://example.com/a"), PasteLinks.urls("여기 https://example.com/a. 그리고"))
+    eq("따옴표", listOf("https://example.com/a"), PasteLinks.urls("\"https://example.com/a\""))
+    eq("http 도 받음", listOf("http://example.com/a"), PasteLinks.urls("http://example.com/a"))
+    eq("주소 없으면 빈 목록", emptyList<String>(), PasteLinks.urls("그냥 글"))
+
+    eq("개수 안내 1", "링크 1개", PasteLinks.countLabel("https://example.com/a"))
+    eq("개수 안내 2", "링크 2개", PasteLinks.countLabel("https://example.com/a https://example.com/b"))
+    eq("개수 안내 없음", "", PasteLinks.countLabel("글"))
+    eq("추가 단추 1", "추가", PasteLinks.addLabel("https://example.com/a"))
+    eq("추가 단추 2", "링크 2개 추가", PasteLinks.addLabel("https://example.com/a https://example.com/b"))
 }

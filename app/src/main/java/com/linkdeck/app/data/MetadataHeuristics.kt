@@ -331,6 +331,21 @@ object MetadataHeuristics {
     }
 
     /**
+     * Threads 의 공유용 짧은 주소(`threads.com/share/BABix4Ssz9`)인지 (1.8.4).
+     *
+     * Threads 앱의 '링크 복사'로 받은 주소가 이 모양이다. 글쓴이·글 번호가 없어 [threadsPost]
+     * 가 글 주소로 해석하지 못하므로, [MetadataResolver] 가 이 주소를 먼저 Meta 크롤러 UA 로
+     * 열어 리다이렉트를 따라가고, 그것도 막히면(429 등) 실제 브라우저(WebView)로 한 번 더 연다.
+     */
+    fun isThreadsShareUrl(url: String): Boolean {
+        if (!isThreadsHost(UrlUtils.domainOf(url))) return false
+        val rest = url.substringAfter("://", "").substringBefore('?').substringBefore('#')
+        val segments = rest.substringAfter('/', "").split('/').filter { it.isNotBlank() }
+        if (segments.size < 2) return false
+        return segments[0].equals("share", ignoreCase = true) && segments[1].length >= 4
+    }
+
+    /**
      * 따로 저장할 짧은 글 주소 `https://www.threads.com/@글쓴이/post/글번호`.
      *
      * Threads 는 주소 뒤의 제목 조각(`/드디어-nous-…`)을 붙이지 않아도 같은 글을 연다.

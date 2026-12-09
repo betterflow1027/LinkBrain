@@ -98,6 +98,7 @@ object ErrorReport {
     /**
      * 단축 주소가 진짜 주소로 풀리지 않고 남았는지.
      * 진짜 주소([Link.resolvedUrl])가 있으면 앱은 그쪽을 열므로 문제로 보지 않는다.
+     * 1.8.4 부터는 Threads `/share/...` 공유 주소도 풀리지 않은 짧은 주소로 본다.
      */
     fun isUnresolvedShort(link: Link): Boolean {
         val resolved = link.resolvedUrl
@@ -105,9 +106,16 @@ object ErrorReport {
         return resolved.isBlank() && isShortAddress(link.url)
     }
 
-    /** 리다이렉트만 하는 짧은 주소인지([UrlCanonical]·[MetadataHeuristics] 와 같은 목록). */
+    /**
+     * 리다이렉트만 하는 짧은 주소인지([UrlCanonical]·[MetadataHeuristics] 와 같은 목록).
+     * Threads 공유 주소는 [FullReview.isUnresolvedShare] 에 맡겨, 글 주소로 풀린 링크를 문제로 보지 않는다.
+     */
     private fun isShortAddress(url: String): Boolean =
-        url.isNotBlank() && (UrlCanonical.isShortener(url) || MetadataHeuristics.isRedirectWrapper(url))
+        url.isNotBlank() && (
+            UrlCanonical.isShortener(url) ||
+                MetadataHeuristics.isRedirectWrapper(url) ||
+                FullReview.isUnresolvedShare(url)
+            )
 
     /** 수집 시각 한 줄. 아직 시도하지 않았거나, 썸네일 재시도 실패 기록이 있으면 함께 적는다. */
     fun fetchText(link: Link): String {

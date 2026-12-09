@@ -143,6 +143,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 db.execSQL(sql)
             }
         }
+        // v11(1.8.4): Threads `/share/...` 공유 주소로 남은 링크를 다시 수집하게 한다.
+        // 1.8.3 까지는 글쓴이·글 번호가 없는 공유 주소를 Threads 글로 알아보지 못해
+        // 제목·썸네일이 빈 카드로 남았다. 공유 주소의 행을 도로 잡아 글 주소로 풀어 낸다.
+        if (oldVersion < 11) {
+            for (sql in SchemaUpgrade.threadsShareStatements(TABLE)) {
+                db.execSQL(sql)
+            }
+        }
     }
 
     /** `PRAGMA table_info` 로 지금 테이블의 컬럼 이름만 읽는다. */
@@ -979,7 +987,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 10
+        const val DB_VERSION = 11
         private const val TAG = "LinkDatabase"
 
         /** id IN (...) 조회·갱신을 한 번에 넘기는 최대 id 수(SQLite 변수 한도보다 넉넉히 작게). */

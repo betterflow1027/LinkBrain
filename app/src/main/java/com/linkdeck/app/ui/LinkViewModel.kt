@@ -24,6 +24,7 @@ import com.linkdeck.app.data.LinkFlag
 import com.linkdeck.app.data.LinkMarks
 import com.linkdeck.app.data.LinkQuery
 import com.linkdeck.app.data.LinkSort
+import com.linkdeck.app.data.PasteLinks
 import com.linkdeck.app.data.PlaylistSettings
 import com.linkdeck.app.data.PlaylistSource
 import com.linkdeck.app.data.PlaylistScheduler
@@ -1260,6 +1261,32 @@ class LinkViewModel(application: Application) : AndroidViewModel(application) {
             val result = repository.importFiles(uris)
             _state.update { it.copy(importing = false) }
             afterImport(result, label ?: uris.firstOrNull()?.lastPathSegment)
+        }
+    }
+
+    /**
+     * `+` 로 붙여넣은 글을 보관함에 넣는다(1.8.4).
+     *
+     * 다른 앱의 '공유하기'를 거치지 않고, 클립보드에 복사해 둔 링크를 그대로 넣는 경로다.
+     * 여러 줄·여러 링크가 섞여 있으면 그 안의 링크를 모두 넣고, 넣은 뒤에는 기존 수집 큐로
+     * 이어 제목·썸네일을 바로 받아 온다([startAutoFetch]).
+     */
+    fun addPasted(text: String) {
+        val value = text.trim()
+        if (value.isBlank()) {
+            _state.update { it.copy(message = "링크를 붙여넣어 주세요") }
+            return
+        }
+        if (PasteLinks.urls(value).isEmpty()) {
+            _state.update { it.copy(message = "붙여넣은 글에서 링크를 찾지 못했어요") }
+            return
+        }
+        if (_state.value.importing) return
+        viewModelScope.launch {
+            _state.update { it.copy(importing = true) }
+            val result = repository.importText(value)
+            _state.update { it.copy(importing = false) }
+            afterImport(result, null)
         }
     }
 

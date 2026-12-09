@@ -112,6 +112,31 @@ object SchemaUpgrade {
         )
     }
 
+    /**
+     * DB v11(1.8.4): Threads `/share/...` 공유 주소로 저장된 링크를 다시 수집하게 한다.
+     *
+     * 1.8.3 까지는 `/@글쓴이/post/번호` 모양만 Threads 글로 알아봐서, 공유 주소는
+     * 제목·썸네일이 빈 카드로 남았다. `fetched_at`·`image_tried_at` 을 0 으로 되돌리면
+     * 업데이트 후 앱을 열 때 자동 검토가 도로 잡아 글 주소로 풀고 본문·썸네일을 채운다.
+     *
+     * 함께 되돌리는 행: Threads 인데 제목이 비었거나 `Threads` 껍데기로 남았거나 썸네일이 없는 행
+     * (1.8.2 의 v10 과 같은 조건에 공유 주소를 더한 것). 한 번의 업데이트에 한 번씩만 다시 시도한다.
+     */
+    fun threadsShareStatements(table: String = LINKS_TABLE): List<String> {
+        val hosts = THREADS_HOSTS.joinToString(",") { "'$it'" }
+        val share = listOf("threads.com", "threads.net")
+            .flatMap { host -> listOf("%://$host/share/%", "%://www.$host/share/%") }
+            .joinToString(" OR ") { pattern ->
+                "LOWER(url) LIKE '$pattern' OR LOWER(resolved_url) LIKE '$pattern'"
+            }
+        return listOf(
+            "UPDATE $table SET fetched_at = 0, image_tried_at = 0 " +
+                "WHERE domain IN ($hosts) " +
+                "AND ($share " +
+                "OR TRIM(title) = '' OR LOWER(TRIM(title)) = 'threads' OR TRIM(image_url) = '')"
+        )
+    }
+
     /** Threads 도메인 표기(www. 는 [UrlUtils.domainOf] 가 떼지만 예전 행을 위해 함께 둔다). */
     val THREADS_HOSTS: List<String> = listOf(
         "threads.com", "www.threads.com", "threads.net", "www.threads.net",

@@ -85,7 +85,11 @@ class WebViewResolver(private val context: Context) {
                 // 아직 짧은 주소에 머물러 있으면 자바스크립트가 넘겨 주기를 조금 더 기다린다.
                 if (MetadataHeuristics.isRedirectWrapper(pageUrl)) return
                 view.evaluateJavascript(EXTRACT_JS) { raw ->
-                    finish(parseResult(pageUrl, raw))
+                    val result = parseResult(pageUrl, raw)
+                    // Threads `/share/...` 는 자바스크립트로 `/@글쓴이/post/번호` 로 넘어간다.
+                    // 아직 공유 주소에 머물러 있으면 끝내지 말고 그 주소가 바뀌기를 더 기다린다(1.8.4).
+                    if (result != null && MetadataHeuristics.isThreadsShareUrl(result.finalUrl)) return@evaluateJavascript
+                    finish(result)
                 }
             }
 

@@ -128,6 +128,7 @@ import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkFilter
 import com.linkdeck.app.data.LinkFlag
 import com.linkdeck.app.data.LinkSort
+import com.linkdeck.app.data.PasteLinks
 import com.linkdeck.app.data.PlaylistSource
 import com.linkdeck.app.data.UpdateManager
 import kotlinx.coroutines.launch
@@ -137,6 +138,9 @@ import java.util.Date
 import java.util.Locale
 
 private enum class ValuePicker { None, Site, NotSite, Category, NotCategory }
+
+/** 오류 신고 문구를 클립보드에 넣었을 때 보여 주는 안내(1.8.4). */
+private const val CLIPBOARD_FEEDBACK = "신고 내용을 복사했어요"
 
 /**
  * LinkDeck 메인 화면.
@@ -164,6 +168,8 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
     var exportSheetOpen by remember { mutableStateOf(false) }
     var updateNotesOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
+    var addDialogOpen by remember { mutableStateOf(false) }
+    var addSeed by remember { mutableStateOf("") }
     var browserLink by remember { mutableStateOf<Link?>(null) }
     var picker by remember { mutableStateOf(ValuePicker.None) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -299,18 +305,35 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
      * 수집 오류 신고(1.8.3). 이 링크의 주소·제목·썸네일 상태를 한 통의 글로 묶어
      * 공유창을 띄운다. 앱이 어디론가 직접 보내지 않고, 사용자가 고른 앱(피클 등)으로 넘긴다.
      * API 키·메모·설정은 문구에 넣지 않는다([ErrorReport]).
+     *
+     * 1.8.4 부터는 문구를 클립보드에도 넣는다. 공유를 받은 앱이 글을 대화창에 넣지 못할 때
+     * (피클에서 그랬다) 바로 붙여넣기만 하면 되게. 제목(`EXTRA_SUBJECT`)은 보내지 않고
+     * 본문(`EXTRA_TEXT`)만 넘긴다 — 제목이 붙은 공유를 받지 못하는 앱이 있다.
      */
     fun reportError(link: Link) {
         val version = runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull().orEmpty()
+        val body = ErrorReport.build(link, version)
+        val copied = runCatching { clipboard.setText(AnnotatedString(body)) }.isSuccess
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, ErrorReport.SUBJECT)
-            putExtra(Intent.EXTRA_TEXT, ErrorReport.build(link, version))
+            putExtra(Intent.EXTRA_TEXT, body)
         }
+        if (copied) viewModel.showMessage(CLIPBOARD_FEEDBACK)
         runCatching { context.startActivity(Intent.createChooser(send, ErrorReport.CHOOSER_TITLE)) }
             .onFailure { viewModel.showMessage("신고할 앱을 열지 못했어요") }
+    }
+
+    /** 손에 든 클립보드 글. 안드로이드 10+ 에서는 앱이 화면 앞에 있을 때만 읽힌다(창을 열 때라 괜찮다). */
+    fun readClipboard(): String = runCatching {
+        clipboard.getText()?.text.orEmpty()
+    }.getOrDefault("")
+
+    /** `+` 링크 추가 창(1.8.4). 클립보드에 링크가 있으면 입력창을 미리 채워 둔다. */
+    fun openAddDialog() {
+        addSeed = readClipboard()
+        addDialogOpen = true
     }
 
     fun openLink(link: Link) {
@@ -442,6 +465,15 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                             }
                             Spacer(Modifier.width(2.dp))
                             ViewModeToggle(mode = state.viewMode, onSelect = viewModel::setViewMode)
+                            // 1.8.4: 공유하지 않고 클립보드에서 바로 넣는 `+` (상단 바는 그대로 얇게).
+                            IconButton(onClick = ::openAddDialog, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "링크 추가",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Box {
                                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
                                     Icon(
@@ -452,6 +484,14 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
                                     )
                                 }
                                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("링크 붙여넣기로 추가") },
+                                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                        onClick = {
+                                            menuOpen = false
+                                            openAddDialog()
+                                        },
+                                    )
                                     DropdownMenuItem(
                                         text = { Text(".txt / .json 가져오기") },
                                         leadingIcon = { Icon(Icons.Rounded.FileOpen, contentDescription = null) },
@@ -886,6 +926,18 @@ fun LinkDeckScreen(viewModel: LinkViewModel, onOpenUrl: (String) -> Unit) {
             onRating = { rating -> viewModel.setRating(sheet.link, rating) },
             onFlag = { flag -> viewModel.setFlag(sheet.link, flag) },
             onCopy = { copy(sheet.link.openUrl) },
+        )
+    }
+
+    if (addDialogOpen) {
+        AddLinkDialog(
+            initialText = addSeed,
+            readClipboard = ::readClipboard,
+            onAdd = { text ->
+                addDialogOpen = false
+                viewModel.addPasted(text)
+            },
+            onDismiss = { addDialogOpen = false },
         )
     }
 
@@ -2007,6 +2059,76 @@ private fun NoteDialog(link: Link, onDismiss: () -> Unit, onSave: (String) -> Un
         },
         confirmButton = {
             TextButton(onClick = { onSave(text.trim()) }) { Text("저장") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("취소") }
+        },
+    )
+}
+
+/**
+ * `+` 로 링크를 직접 넣는 창(1.8.4).
+ *
+ * 다른 앱에서 '공유하기'를 거치지 않고, 클립보드에 복사해 둔 링크를 그대로 붙여넣어 넣는다.
+ * 창을 열 때 클립보드에 http(s) 주소가 있으면 입력창을 미리 채워 두므로, 확인하고 [추가]만 누르면 된다.
+ * 여러 줄을 붙여넣으면 그 안의 링크를 모두 넣는다([PasteLinks]).
+ */
+@Composable
+private fun AddLinkDialog(
+    initialText: String,
+    readClipboard: () -> String,
+    onAdd: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // 클립보드에 링크가 있을 때만 미리 채운다(그 밖의 글은 주소가 아니므로 버린다).
+    var text by remember {
+        mutableStateOf(if (PasteLinks.hasUrl(initialText)) initialText.trim() else "")
+    }
+    val count = PasteLinks.urls(text).size
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("링크 추가") },
+        text = {
+            Column {
+                Text(
+                    text = "클립보드에 복사해 둔 링크를 그대로 붙여넣으세요. 여러 줄이면 그 안의 링크를 모두 추가해요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.take(20000) },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("http:// 또는 https:// 링크") },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { readClipboard().let { if (it.isNotBlank()) text = it.take(20000) } },
+                    ) {
+                        Text("클립보드 붙여넣기", fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = PasteLinks.countLabel(text).ifBlank { if (text.isBlank()) "" else "링크 없음" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (count > 0) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onAdd(text) }, enabled = count > 0) {
+                Text(PasteLinks.addLabel(text))
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("취소") }
