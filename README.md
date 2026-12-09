@@ -62,7 +62,7 @@
 - `https://api.github.com/repos/betterflow1027/LinkBrain/releases/latest` 의 `tag_name` 을 현재 버전과 숫자 구간끼리 비교
 - 더 높은 버전이고 `.apk` asset 이 있으면 배너 표시 → OkHttp 로 `cacheDir/updates/` 에 다운로드(진행률) → `FileProvider` URI + `ACTION_VIEW` 로 설치 화면
 - '알 수 없는 앱 설치' 권한이 없으면 `ACTION_MANAGE_UNKNOWN_APP_SOURCES` 설정으로 안내
-- 서명 키가 같아야 기존 설치 위에 업데이트로 올라갑니다. 빌드는 `keystore/linkdeck-debug.keystore` 로 고정 서명합니다(디버그 공개 키, 스토어 배포용 아님)
+- 서명 키가 같아야 기존 설치 위에 업데이트로 올라갑니다. 배포용 APK 는 전용 릴리스 키(`/workspace/android-apps/.keys/linkdeck-release.jks`, 저장소 밖)로 서명합니다. 키 파일과 `keystore.properties` 는 저장소에 커밋하지 않습니다.
 
 ## 구조
 
@@ -86,8 +86,8 @@ app/src/main/java/com/linkdeck/app/
     ├── LinkDeckScreen.kt        # 목록, 검색·빠른칩·빌더, 도메인/규칙 시트
     ├── LinkCard.kt              # Material 3 카드와 출처 배지 색
     └── theme/Theme.kt
-keystore/linkdeck-debug.keystore # 고정 디버그 서명 키
 docs/build-apk.yml.example       # GitHub Actions 빌드 워크플로 예시
+# 서명 키는 저장소 밖: ../.keys/linkdeck-release.jks + ../.keys/keystore.properties
 ```
 
 Room·KSP·KAPT·Hilt 는 쓰지 않았습니다. 의존성은 AndroidX(Compose, Browser), OkHttp, Jsoup 뿐입니다.
@@ -99,7 +99,10 @@ Room·KSP·KAPT·Hilt 는 쓰지 않았습니다. 의존성은 AndroidX(Compose,
 ```bash
 export ANDROID_HOME=$HOME/Android/Sdk
 gradle assembleDebug          # → app/build/outputs/apk/debug/app-debug.apk
+gradle assembleRelease        # → app/build/outputs/apk/release/app-release.apk (R8 + 리소스 축소)
 ```
+
+릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
 현재 버전: `versionName 1.1.0`, `versionCode 2`.
 
@@ -107,4 +110,4 @@ gradle assembleDebug          # → app/build/outputs/apk/debug/app-debug.apk
 
 - 링크 제목 수집은 대상 사이트 응답에 의존합니다. 로그인·자바스크립트·봇 차단 페이지는 제목이 비어 있을 수 있습니다(그 경우 `fetched_at` 만 기록해 같은 링크를 반복 요청하지 않습니다).
 - 1.0.0 에서는 첫 실행 때 앱에 들어 있던 시드 데이터가 보관함을 채웠습니다. 1.1.0 은 보관함을 비우고 새 스키마로 시작합니다(업그레이드 시 이전 보관함은 초기화됩니다).
-- 디버그 키로 서명한 APK 입니다. 재배포/스토어 업로드에는 릴리스 키가 필요합니다.
+- 1.0.0~1.1.0 초기 배포는 디버그 키로 서명했습니다. 1.1.0 릴리스 APK 부터는 전용 릴리스 키로 서명하므로, 디버그 키로 설치한 앱 위에는 덮어쓰기 업데이트가 되지 않습니다(한 번 삭제 후 재설치 필요).

@@ -1,8 +1,35 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+/**
+ * 릴리스 서명 정보는 저장소 밖(/workspace/android-apps/.keys)에 두고 읽는다.
+ * - 우선순위: keystore.properties → 환경변수(LINKDECK_STORE_FILE 등)
+ * - 파일이 없으면 release 서명을 건너뛰고 unsigned APK 를 만든다. (CI·클린 체크아웃 대비)
+ */
+val keystorePropertiesFile = rootProject.file("../.keys/keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+fun secret(key: String, env: String): String? =
+    keystoreProperties.getProperty(key)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile: File? = run {
+    val raw = secret("storeFile", "LINKDECK_STORE_FILE") ?: return@run null
+    val file = File(raw)
+    if (file.isAbsolute) file else rootProject.file(raw)
+}
+
+val hasReleaseKeystore = releaseStoreFile?.exists() == true
 
 android {
     namespace = "com.linkdeck.app"
@@ -18,27 +45,31 @@ android {
     }
 
     /**
+     * 디버그 빌드는 안드로이드 기본 디버그 키를 쓰고,
+     * 배포용 릴리스만 전용 키(.keys/linkdeck-release.jks)로 서명한다.
      * 같은 키로 계속 서명해야 앱 안에서 받은 새 APK 가 기존 설치 위에 업데이트로 올라간다.
-     * keystore/linkdeck-debug.keystore 는 디버그용 공개 키(비밀번호 android)이며 스토어 배포용이 아니다.
      */
     signingConfigs {
-        create("linkdeck") {
-            storeFile = file("../keystore/linkdeck-debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        create("release") {
+            if (hasReleaseKeystore) {
+                storeFile = releaseStoreFile
+                storePassword = secret("storePassword", "LINKDECK_STORE_PASSWORD")
+                keyAlias = secret("keyAlias", "LINKDECK_KEY_ALIAS") ?: "linkdeck"
+                keyPassword = secret("keyPassword", "LINKDECK_KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ""
-            signingConfig = signingConfigs.getByName("linkdeck")
         }
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("linkdeck")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

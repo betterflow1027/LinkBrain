@@ -9,6 +9,13 @@ captures/
 *.aab
 *.hprof
 
+# 서명 키·비밀정보 (절대 커밋 금지)
+*.jks
+*.keystore
+keystore.properties
+*.p12
+*.pfx
+
 # IDE
 .idea/
 *.iml
