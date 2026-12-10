@@ -1,5 +1,6 @@
 package com.linkdeck.app.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -106,12 +106,15 @@ fun LinkDetailPanel(
     }
 
     var menuOpen by remember(link.id) { mutableStateOf(false) }
+    // 1.8.6: 스크롤 위치도 게시물마다 새로 시작한다. 키가 없으면 다른 게시물을 골라도
+    // 앞 게시물에서 내려 둔 위치가 그대로 남아 중간부터 보였다.
+    val scroll = remember(link.id) { ScrollState(0) }
     val busy = fetching || aiBusy || ytBusy
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .navigationBarsPadding()
             .padding(start = 20.dp, end = 18.dp, top = 12.dp, bottom = 18.dp),
     ) {

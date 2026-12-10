@@ -1490,6 +1490,9 @@ fun main() {
     // ---------------------------------------------------------------- 1.8.4 붙여넣기로 링크 추가
     runPasteLinksTests()
 
+    // ---------------------------------------------------------------- 1.8.6 썸네일 캐시 키
+    runThumbnailKeyTests()
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
@@ -2215,4 +2218,45 @@ private fun runPasteLinksTests() {
     eq("개수 안내 없음", "", PasteLinks.countLabel("글"))
     eq("추가 단추 1", "추가", PasteLinks.addLabel("https://example.com/a"))
     eq("추가 단추 2", "링크 2개 추가", PasteLinks.addLabel("https://example.com/a https://example.com/b"))
+}
+
+// ================================================================ 1.8.6 썸네일 캐시 키·불러오기 판단
+
+/**
+ * 게시물을 옮길 때 이전 게시물 그림이 남던 1.8.6 버그의 나머지 절반.
+ * 그림은 주소로만 찾으므로, 주소가 다르면 캐시 이름도 달라야 한다.
+ */
+private fun runThumbnailKeyTests() {
+    val a = "https://example.com/a.png"
+    val b = "https://example.com/b.png"
+
+    eq("같은 주소는 같은 캐시 이름", ThumbnailKey.cacheFileName(a), ThumbnailKey.cacheFileName(a))
+    check("다른 주소는 다른 캐시 이름", ThumbnailKey.cacheFileName(a) != ThumbnailKey.cacheFileName(b))
+    check(
+        "주소 한 글자 차이도 다른 캐시 이름",
+        ThumbnailKey.cacheFileName("https://example.com/img/1.png") !=
+            ThumbnailKey.cacheFileName("https://example.com/img/2.png"),
+    )
+    check(
+        "추적 값이 붙은 주소도 다른 캐시 이름",
+        ThumbnailKey.cacheFileName(a) != ThumbnailKey.cacheFileName("$a?s=1"),
+    )
+
+    val name = ThumbnailKey.cacheFileName(a)
+    eq("캐시 이름 길이(32자 hex + .img)", 36, name.length)
+    check(
+        "캐시 이름은 hex 32자와 .img",
+        name.endsWith(".img") && name.dropLast(4).all { it in "0123456789abcdef" },
+    )
+    eq("빈 주소도 이름을 만든다", 36, ThumbnailKey.cacheFileName("").length)
+    eq(
+        "64개 주소의 이름이 겹치지 않음",
+        64,
+        (1..64).map { ThumbnailKey.cacheFileName("https://example.com/img/$it.png") }.toSet().size,
+    )
+
+    check("빈 주소는 불러오지 않음", !ThumbnailKey.shouldLoad("", null))
+    check("공백 주소는 불러오지 않음", !ThumbnailKey.shouldLoad("   ", null))
+    check("그림이 없으면 불러옴", ThumbnailKey.shouldLoad(a, null))
+    check("그림이 있으면 다시 안 불러옴", !ThumbnailKey.shouldLoad(a, "이미 그린 그림"))
 }

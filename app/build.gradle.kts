@@ -39,8 +39,8 @@ android {
         applicationId = "com.linkdeck.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.8.5"
+        versionCode = 17
+        versionName = "1.8.6"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -117,6 +117,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jsoup:jsoup:1.18.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    testImplementation("junit:junit:4.13.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -13,6 +13,7 @@
 - **1.8.2**: **Threads**(`threads.com`·`threads.net`, `share.google`로 받은 링크 포함)의 글 본문·글쓴이·썸네일을 채웁니다. Threads 는 일반 브라우저에게 `Threads` 껍데기만 주므로, Meta 의 링크 미리보기 크롤러(`facebookexternalhit/1.1`)로 글 주소를 한 번 더 읽습니다(키·로그인 없음). 글 주소는 `threads.com/@글쓴이/post/글번호` 로 짧게 맞추고 `shem` 추적 꼬리표를 뗍니다.
 - **1.8.4**: ① Threads 앱의 **공유 주소**(`threads.com/share/BABix4Ssz9`)도 글 본문·글쓴이·썸네일을 채웁니다. 크롤러 UA 로 리다이렉트를 따라 `/@글쓴이/post/번호` 를 확인하고, 429 등으로 막히면 화면에 보이지 않는 WebView 로 한 번 더 따라갑니다. 저장돼 있던 공유 주소 행은 DB v11 에서 자동으로 다시 검토됩니다. ② **수집 오류 신고**를 누르면 신고문이 **클립보드에도 복사**되고(`신고 내용을 복사했어요`), 공유 인텐트는 본문(`EXTRA_TEXT`)만 보냅니다. ③ 상단 바 **`+`** 로 **클립보드의 링크를 바로 추가**합니다 — 창을 열 때 클립보드에 링크가 있으면 미리 채워 두고, 여러 줄을 붙여넣으면 그 안의 링크를 모두 넣은 뒤 제목·썸네일 수집을 바로 시작합니다.
 - **1.8.5**: 목록 제목이 **두 줄**로 보입니다(글자 14.5 → 13.5sp, 행 여백 10 → 9dp 로 한 화면 개수는 거의 유지). 폴더블 펼침·태블릿 **상세 패널 제목**은 22sp·4줄 제한에서 **17sp·줄 수 제한 없음**으로 바꿔 긴 제목도 끝까지 다 보입니다.
+- **1.8.6**: 게시물을 옮기거나 다른 게시물을 고르면 **썸네일이 그 게시물의 그림으로 바로 바뀝니다**. 1.8.5 까지는 썸네일 상태가 주소가 바뀌어도 직전 값을 들고 있어(Compose `produceState` 는 키가 바뀌어도 상태를 초기값으로 되돌리지 않음) 이전 게시물 그림이 남고 새 그림은 받지도 않았습니다. 이제 주소를 키로 상태를 새로 만들어, 캐시에 없는 주소는 첫 프레임부터 빈 판으로 시작합니다. 폴더블 펼침·태블릿 상세 패널에서 다른 링크를 고를 때 **스크롤도 맨 위로** 돌아갑니다(앞 게시물에서 내려 둔 위치가 남지 않음).
 - 앱 안에서 새 버전을 확인하고 내려받아 바로 설치할 수 있습니다.
 
 ## 화면과 기능
@@ -269,16 +270,20 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 
 릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
-현재 버전: `versionName 1.8.5`, `versionCode 16`.
+현재 버전: `versionName 1.8.6`, `versionCode 17`.
 
 ## 테스트
 
 ```bash
-./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7/v8/v10/v11·별점·깃발·검색 연산자·fxtwitter·재생목록 RSS·전체 검토(후보 고르기·묶음·무한 반복 없음)·Threads(글 주소·shem 제거·크롤러 head 해석·`/share/` 공유 주소)·수집 오류 신고문(항목별 상태·단축 주소·비밀값 가리기)·붙여넣기 링크 추출(정리·중복·개수)
+./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7/v8/v10/v11·별점·깃발·검색 연산자·fxtwitter·재생목록 RSS·전체 검토(후보 고르기·묶음·무한 반복 없음)·Threads(글 주소·shem 제거·크롤러 head 해석·`/share/` 공유 주소)·수집 오류 신고문(항목별 상태·단축 주소·비밀값 가리기)·붙여넣기 링크 추출(정리·중복·개수)·썸네일 캐시 키(주소→이름·불러오기 판단)
 ```
 
-안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`PlaylistRss.kt`·`UrlUtils.kt`·`Link.kt`·`LinkMarks.kt`·`SearchQuery.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`BackupFormat.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt`·`ErrorReport.kt`·`PasteLinks.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 644개 검사가 통과합니다.
+```bash
+gradle testDebugUnitTest testReleaseUnitTest   # 썸네일 캐시 키 JUnit 테스트(각 6개)
+```
+
+안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`PlaylistRss.kt`·`UrlUtils.kt`·`Link.kt`·`LinkMarks.kt`·`SearchQuery.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`BackupFormat.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt`·`ErrorReport.kt`·`PasteLinks.kt`·`ThumbnailKey.kt` 와 `tests/Harness.kt` 만
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 656개 검사가 통과합니다.
 
 ## 알려진 한계
 

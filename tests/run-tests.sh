@@ -20,6 +20,7 @@
 #   app/src/main/java/com/linkdeck/app/data/FullReview.kt
 #   app/src/main/java/com/linkdeck/app/data/ErrorReport.kt
 #   app/src/main/java/com/linkdeck/app/data/PasteLinks.kt
+#   app/src/main/java/com/linkdeck/app/data/ThumbnailKey.kt
 #   tests/Harness.kt
 #
 # 사용법: ./tests/run-tests.sh
@@ -69,6 +70,7 @@ mkdir -p "$OUT"
   "$ROOT/app/src/main/java/com/linkdeck/app/data/PlaylistRss.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/ErrorReport.kt" \
   "$ROOT/app/src/main/java/com/linkdeck/app/data/PasteLinks.kt" \
+  "$ROOT/app/src/main/java/com/linkdeck/app/data/ThumbnailKey.kt" \
   "$ROOT/tests/Harness.kt"
 
 "$JAVA" -cp "$OUT:$STDLIB_JAR" com.linkdeck.app.data.HarnessKt

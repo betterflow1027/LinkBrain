@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
@@ -25,10 +27,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.linkdeck.app.data.ThumbnailKey
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -62,7 +64,7 @@ object ThumbnailLoader {
         withContext(Dispatchers.IO) {
             if (url.isBlank()) return@withContext null
             memory.get(url)?.let { return@withContext it }
-            val file = File(cacheDir(context), fileName(url))
+            val file = File(cacheDir(context), ThumbnailKey.cacheFileName(url))
             val bytes = when {
                 file.isFile -> runCatching { file.readBytes() }.getOrNull()
                 else -> fetch(url)?.also { save(file, it) }
@@ -126,11 +128,6 @@ object ThumbnailLoader {
     private fun cacheDir(context: Context): File =
         File(context.applicationContext.cacheDir, "thumbs").apply { if (!exists()) mkdirs() }
 
-    private fun fileName(url: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest(url.toByteArray())
-        return digest.joinToString("") { "%02x".format(it) } + ".img"
-    }
-
     private fun save(file: File, bytes: ByteArray) {
         runCatching {
             file.writeBytes(bytes)
@@ -168,14 +165,21 @@ fun AsyncThumbnail(
     corner: Dp = 10.dp,
     placeholder: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.surfaceVariant,
 ) {
+    // 주소가 비면 아무것도 그리지 않는다(이전 게시물 그림이 남을 자리도 없다).
     if (url.isBlank()) return
     val context = LocalContext.current
     val density = LocalDensity.current
     // 48dp·86dp 어디에 쓰이든 2배 밀도 화면에서 충분한 크기로 한 번만 디코드한다.
-    val targetPx = remember(url, density) { with(density) { 120.dp.roundToPx() } }
-    val bitmap by produceState(initialValue = ThumbnailLoader.peek(url), key1 = url) {
-        if (value == null) {
-            value = ThumbnailLoader.load(context.applicationContext, url, targetPx, targetPx)
+    val targetPx = remember(density) { with(density) { 120.dp.roundToPx() } }
+    // 1.8.6 수정: produceState 는 key1 이 바뀌어도 내부 상태를 initialValue 로 되돌리지 않고
+    // 직전 값을 그대로 들고 있다(내부 remember 에 키가 없다). 그래서 목록·상세 창에서 게시물이
+    // 바뀌어도 이전 게시물 그림이 남았고, 값이 null 이 아니라 새 그림도 받지 않았다.
+    // url 을 키로 상태를 통째로 새로 만들면, 캐시에 없는 새 주소는 첫 프레임부터 빈 판이고
+    // 캐시에 있는 주소는 첫 프레임부터 바로 그려진다.
+    var bitmap by remember(url) { mutableStateOf(ThumbnailLoader.peek(url)) }
+    LaunchedEffect(url) {
+        if (ThumbnailKey.shouldLoad(url, bitmap)) {
+            bitmap = ThumbnailLoader.load(context.applicationContext, url, targetPx, targetPx)
         }
     }
     Box(
