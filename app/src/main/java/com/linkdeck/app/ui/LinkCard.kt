@@ -193,17 +193,20 @@ fun SlimLinkRow(
                 },
             )
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 16.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
+            // 제목은 두 줄까지 보여 준다(한 줄이면 폴드 펼침 왼쪽 목록에서 15자 남짓만 보임).
+            // 글자를 14.5 → 13.5sp 로 살짝 줄이고 행 상하 패딩을 10 → 9dp 로 낮춰
+            // 한 화면에 보이는 항목 수는 거의 그대로 두었다.
             Text(
                 text = if (link.hasTitle) link.title else link.domain.ifBlank { "제목 없음" },
-                fontSize = 14.5.sp,
-                lineHeight = 19.sp,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.Medium,
                 color = titleColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(3.dp))

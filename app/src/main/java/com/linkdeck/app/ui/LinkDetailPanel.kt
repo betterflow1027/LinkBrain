@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.linkdeck.app.data.Link
 import com.linkdeck.app.data.LinkFlag
 
@@ -177,12 +178,13 @@ fun LinkDetailPanel(
         }
 
         Spacer(Modifier.height(6.dp))
+        // 상세 패널(폴드 펼침 오른쪽)에서는 22sp·4줄 제한 때문에 긴 제목이 잘렸다.
+        // 17sp 로 살짝 줄이고 줄 수 제한을 없애 제목 전체가 보이게 한다.
         Text(
             text = link.title.ifBlank { link.domain.ifBlank { "제목 없음" } },
-            style = MaterialTheme.typography.titleLarge,
+            fontSize = 17.sp,
+            lineHeight = 23.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
         )
 
         Spacer(Modifier.height(6.dp))
