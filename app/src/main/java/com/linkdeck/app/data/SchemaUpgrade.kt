@@ -141,4 +141,27 @@ object SchemaUpgrade {
     val THREADS_HOSTS: List<String> = listOf(
         "threads.com", "www.threads.com", "threads.net", "www.threads.net",
     )
+
+    /**
+     * DB v12(1.8.7): 인스타그램 링크를 다시 수집하게 한다.
+     *
+     * 1.8.6 까지는 `instagram.com` 을 일반 브라우저 UA 로만 읽어 `<title>Instagram</title>` 껍데기와
+     * 빈 썸네일이 그대로 남았다(자바스크립트로 그리는 사이트). 이 행들의 `fetched_at`·`image_tried_at`
+     * 을 0 으로 되돌리면 업데이트 후 앱을 열 때 자동 검토가 도로 잡아 크롤러 UA 로 본문·글쓴이·og:image
+     * 를 채우고, `/share/...` 공유 주소는 게시물 주소로 바뀐다.
+     */
+    fun instagramStatements(table: String = LINKS_TABLE): List<String> {
+        val hosts = INSTAGRAM_HOSTS.joinToString(",") { "'$it'" }
+        return listOf(
+            "UPDATE $table SET fetched_at = 0, image_tried_at = 0 " +
+                "WHERE domain IN ($hosts) " +
+                "AND (TRIM(title) = '' OR LOWER(TRIM(title)) IN ('instagram','인스타그램') " +
+                "OR TRIM(image_url) = '')"
+        )
+    }
+
+    /** 인스타그램 도메인 표기(www. 는 [UrlUtils.domainOf] 가 떼지만 예전 행을 위해 함께 둔다). */
+    val INSTAGRAM_HOSTS: List<String> = listOf(
+        "instagram.com", "www.instagram.com",
+    )
 }

@@ -1493,6 +1493,9 @@ fun main() {
     // ---------------------------------------------------------------- 1.8.6 썸네일 캐시 키
     runThumbnailKeyTests()
 
+    // ---------------------------------------------------------------- 1.8.7 Instagram
+    runInstagramTests()
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
@@ -2259,4 +2262,135 @@ private fun runThumbnailKeyTests() {
     check("공백 주소는 불러오지 않음", !ThumbnailKey.shouldLoad("   ", null))
     check("그림이 없으면 불러옴", ThumbnailKey.shouldLoad(a, null))
     check("그림이 있으면 다시 안 불러옴", !ThumbnailKey.shouldLoad(a, "이미 그린 그림"))
+}
+
+// ================================================================ 1.8.7 Instagram
+
+/**
+ * Meta 크롤러 UA(`facebookexternalhit/1.1`)에게 인스타그램이 돌려준 head 의 핵심 태그.
+ *
+ * 2026-12-12 에 `https://www.instagram.com/share/BAkJ3NgEym` 이
+ * `http://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/` 로 풀린 실제 응답에서 옮겼다.
+ * 인스타그램은 한글을 `&#xc870;` 같은 16진수 엔티티로 보낸다.
+ */
+private const val INSTAGRAM_CRAWLER_HTML = """<html><head>
+<title>Instagram</title>
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:image" content="https://scontent-sea5-1.cdninstagram.com/v/t51.82787-15/957871961_n.jpg?stp=cmp1_dst-jpg&amp;_nc_cat=111&amp;_nc_sid=18de74" />
+<meta name="twitter:title" content="&#xc870;&#xcf54;&#xb529; (&#064;youtubejocoding) &#x2022; Instagram &#xb9b4;&#xc2a4;" />
+<meta property="og:site_name" content="Instagram" />
+<meta property="og:title" content="Instagram&#xc758; &#xc870;&#xcf54;&#xb529;&#xb2d8; : &quot;&#xc564;&#xd2b8;&#xb85c;&#xd53d;&#xc774; &#xacf5;&#xac1c;&#xd55c; LLM &#xc131;&#xb2a5; &#xb192;&#xc5ec;&#xc8fc;&#xb294; &#xc624;&#xd508;&#xc18c;&#xc2a4;&quot;" />
+<meta property="og:image" content="https://scontent-sea5-1.cdninstagram.com/v/t51.82787-15/957871961_n.jpg?stp=cmp1_dst-jpg&amp;_nc_cat=111&amp;_nc_sid=18de74" />
+<meta property="og:url" content="https://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/" />
+<meta property="og:description" content="172 likes, 6 comments - youtubejocoding - December 11, 2026: &quot;&#xc564;&#xd2b8;&#xb85c;&#xd53d;&#xc774; &#xacf5;&#xac1c;&#xd55c; LLM &#xc131;&#xb2a5; &#xb192;&#xc5ec;&#xc8fc;&#xb294; &#xc624;&#xd508;&#xc18c;&#xc2a4;&quot;. " />
+</head><body></body></html>"""
+
+/** 같은 게시물을 영어 응답으로 받았을 때(`조코딩 on Instagram: "…"`). */
+private const val INSTAGRAM_CRAWLER_HTML_EN = """<html><head>
+<title>Instagram</title>
+<meta name="twitter:title" content="&#xc870;&#xcf54;&#xb529; (&#064;youtubejocoding) &#x2022; Instagram reel" />
+<meta property="og:title" content="&#xc870;&#xcf54;&#xb529; on Instagram: &quot;&#xc564;&#xd2b8;&#xb85c;&#xd53d;&#xc774; &#xacf5;&#xac1c;&#xd55c; LLM &#xc131;&#xb2a5; &#xb192;&#xc5ec;&#xc8fc;&#xb294; &#xc624;&#xd508;&#xc18c;&#xc2a4;&quot;" />
+<meta property="og:image" content="https://scontent-sea5-1.cdninstagram.com/v/t51.82787-15/957871961_n.jpg?stp=cmp1_dst-jpg&amp;_nc_cat=111&amp;_nc_sid=18de74" />
+<meta property="og:url" content="https://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/" />
+<meta property="og:description" content="172 likes, 6 comments - youtubejocoding on December 11, 2026: &quot;&#xc564;&#xd2b8;&#xb85c;&#xd53d;&#xc774; &#xacf5;&#xac1c;&#xd55c; LLM &#xc131;&#xb2a5; &#xb192;&#xc5ec;&#xc8fc;&#xb294; &#xc624;&#xd508;&#xc18c;&#xc2a4;&quot;. " />
+</head><body></body></html>"""
+
+/** 일반 브라우저 UA 에게 오는 껍데기. 제목만 `Instagram` 이고 og 태그가 없다. */
+private const val INSTAGRAM_SHELL_HTML = """<html><head><title>Instagram</title></head><body></body></html>"""
+
+/** 본문 없이 이미지만 오는 응답(사진 설명이 비었을 때). */
+private const val INSTAGRAM_IMAGE_ONLY_HTML = """<html><head>
+<title>Instagram</title>
+<meta property="og:title" content="Instagram" />
+<meta property="og:image" content="https://scontent-sea5-1.cdninstagram.com/v/t51/only.jpg" />
+<meta property="og:url" content="https://www.instagram.com/youtubejocoding/p/DgzsFBqOtEP/" />
+</head><body></body></html>"""
+
+private fun runInstagramTests() {
+    // ------------------------------------------------ 인스타그램 호스트·게시물 주소
+    check("인스타그램 호스트", MetadataHeuristics.isInstagramHost("instagram.com"))
+    check("인스타그램 호스트 www", MetadataHeuristics.isInstagramHost("www.instagram.com"))
+    check("인스타그램 호스트 m", MetadataHeuristics.isInstagramHost("m.instagram.com"))
+    check("l.instagram.com 은 인스타그램 페이지 아님", !MetadataHeuristics.isInstagramHost("l.instagram.com"))
+    check("Threads 는 인스타그램 아님", !MetadataHeuristics.isInstagramHost("threads.com"))
+
+    val reel = MetadataHeuristics.instagramPost("https://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/")
+    eq("릴스 글쓴이", "youtubejocoding", reel?.handle)
+    eq("릴스 종류", "reel", reel?.kind)
+    eq("릴스 코드", "DgzsFBqOtEP", reel?.code)
+    val photo = MetadataHeuristics.instagramPost("https://instagram.com/p/DgzsFBqOtEP/?igsh=abc123")
+    eq("사진 글 종류", "p", photo?.kind)
+    eq("사진 글 코드(쿼리 제거)", "DgzsFBqOtEP", photo?.code)
+    eq("글쓴이 없는 짧은 게시물 주소도 게시물", "DgzsFBqOtEP", MetadataHeuristics.instagramPost("https://www.instagram.com/reel/DgzsFBqOtEP/")?.code)
+    check("프로필은 게시물 아님", MetadataHeuristics.instagramPost("https://www.instagram.com/youtubejocoding/") == null)
+    check("탐색 탭은 게시물 아님", MetadataHeuristics.instagramPost("https://www.instagram.com/explore/tags/ai/") == null)
+    check("릴스 오디오 목록은 게시물 아님", MetadataHeuristics.instagramPost("https://www.instagram.com/reels/audio/1234/") == null)
+    check("공유 주소는 게시물 아님", MetadataHeuristics.instagramPost("https://www.instagram.com/share/BAkJ3NgEym") == null)
+
+    check("공유 주소", MetadataHeuristics.isInstagramShareUrl("https://www.instagram.com/share/BAkJ3NgEym"))
+    check("게시물 주소는 공유 주소 아님", !MetadataHeuristics.isInstagramShareUrl("https://www.instagram.com/reel/DgzsFBqOtEP/"))
+    check("다른 사이트는 공유 주소 아님", !MetadataHeuristics.isInstagramShareUrl("https://www.threads.com/share/BAkJ3NgEym"))
+
+    eq(
+        "게시물 주소는 짧게",
+        "https://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/",
+        MetadataHeuristics.instagramCanonicalUrl("https://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/?igsh=abc"),
+    )
+    eq(
+        "글쓴이 없는 주소도 같은 게시물",
+        "https://www.instagram.com/reel/DgzsFBqOtEP/",
+        MetadataHeuristics.instagramCanonicalUrl("https://instagram.com/reel/DgzsFBqOtEP/"),
+    )
+    eq("공유 주소의 정규 주소는 없음", "", MetadataHeuristics.instagramCanonicalUrl("https://www.instagram.com/share/BAkJ3NgEym"))
+
+    // ------------------------------------------------ 크롤러 head 해석
+    val ko = MetadataHeuristics.parseInstagramHtml(INSTAGRAM_CRAWLER_HTML, "https://www.instagram.com/reel/DgzsFBqOtEP/")
+    eq("카드 제목은 본문(ko)", "앤트로픽이 공개한 LLM 성능 높여주는 오픈소스", ko?.title)
+    eq("글쓴이 표기", "조코딩 (@youtubejocoding)", ko?.author)
+    eq("설명에 글쓴이·좋아요·날짜", "조코딩 (@youtubejocoding) · 172 likes, 6 comments - December 11, 2026", ko?.description)
+    eq("게시물 주소(og:url)", "https://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/", ko?.canonicalUrl)
+    check(
+        "og:image 엔티티(&amp;) 풀기",
+        ko?.imageUrl == "https://scontent-sea5-1.cdninstagram.com/v/t51.82787-15/957871961_n.jpg?stp=cmp1_dst-jpg&_nc_cat=111&_nc_sid=18de74",
+    )
+    eq("제목은 껍데기가 아님", false, MetadataHeuristics.isPlaceholderTitle(ko?.title.orEmpty(), "https://instagram.com"))
+
+    val en = MetadataHeuristics.parseInstagramHtml(INSTAGRAM_CRAWLER_HTML_EN, "https://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/")
+    eq("영어 응답도 같은 제목", ko?.title, en?.title)
+    eq("영어 응답도 같은 글쓴이", ko?.author, en?.author)
+    eq("영어 응답 설명의 날짜 연결", "조코딩 (@youtubejocoding) · 172 likes, 6 comments · December 11, 2026", en?.description)
+
+    check("껍데기 HTML 은 null", MetadataHeuristics.parseInstagramHtml(INSTAGRAM_SHELL_HTML, "https://www.instagram.com/share/BAkJ3NgEym") == null)
+    check("빈 HTML 은 null", MetadataHeuristics.parseInstagramHtml("", "https://www.instagram.com/reel/DgzsFBqOtEP/") == null)
+
+    val imageOnly = MetadataHeuristics.parseInstagramHtml(INSTAGRAM_IMAGE_ONLY_HTML, "https://www.instagram.com/youtubejocoding/p/DgzsFBqOtEP/")
+    check("본문 없어도 이미지·주소는 남김", imageOnly != null)
+    eq("본문 없으면 제목은 빈 값", "", imageOnly?.title.orEmpty())
+    eq("본문 없으면 사진 글 주소", "https://www.instagram.com/youtubejocoding/p/DgzsFBqOtEP/", imageOnly?.canonicalUrl)
+
+    // ------------------------------------------------ 저장 주소·출처
+    eq(
+        "og:url 을 정리한 주소",
+        "https://instagram.com/youtubejocoding/reel/DgzsFBqOtEP",
+        UrlUtils.normalize(ko?.canonicalUrl.orEmpty()),
+    )
+    eq(
+        "공유 주소는 게시물 주소로 바뀜",
+        "https://instagram.com/youtubejocoding/reel/DgzsFBqOtEP",
+        UrlUtils.normalize(
+            UrlCanonical.replacement(
+                "https://instagram.com/share/BAkJ3NgEym",
+                ko?.canonicalUrl.orEmpty(),
+                ko?.title.orEmpty(),
+            ).orEmpty(),
+        ),
+    )
+    eq("출처 표기", "Instagram", UrlUtils.sourceFromUrl("https://www.instagram.com/youtubejocoding/reel/DgzsFBqOtEP/"))
+    eq("분류는 커뮤니티·SNS", "커뮤니티·SNS", UrlUtils.categoryFor("Instagram", "instagram.com", "앤트로픽 릴스"))
+
+    // ------------------------------------------------ DB v12 되돌리기
+    val sql = SchemaUpgrade.instagramStatements("links").joinToString("\n")
+    check("v12 는 인스타그램 행만 다시 수집", sql.contains("'instagram.com'") && sql.contains("'www.instagram.com'"))
+    check("v12 는 제목·썸네일 실패를 되돌림", sql.contains("fetched_at = 0") && sql.contains("image_tried_at = 0"))
+    check("v12 는 껍데기 제목도 잡음", sql.contains("'instagram'") && sql.contains("'인스타그램'"))
 }

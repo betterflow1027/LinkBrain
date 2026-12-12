@@ -25,6 +25,8 @@ import java.util.concurrent.TimeUnit
  *     크롤러(`facebookexternalhit`) UA 로 글 주소를 한 번 더 읽어 본문·글쓴이·og:image 를 받는다(1.8.2).
  *  5) Threads `/share/...` 공유 주소는 글쓴이·글 번호가 없어 크롤러가 리다이렉트를 따라가 준 뒤에야
  *     글 주소를 알 수 있다. 크롤러도 막히면(429) 실제 브라우저(WebView)로 한 번 더 따라간다(1.8.4).
+ *  6) 인스타그램도 같은 이유로 크롤러 UA 로 읽는다. 일반 UA 에게는 빈 껍데기만 오고,
+ *     크롤러에게는 og:title(본문)·og:url(게시물 주소)·og:image 가 온다(1.8.7).
  * 사이트별 규칙은 [MetadataHeuristics] 에 있어 JVM 테스트로 확인한다.
  */
 class MetadataResolver(context: Context) {
@@ -79,6 +81,14 @@ class MetadataResolver(context: Context) {
             resolveThreads(threadsUrl)?.let { return@withContext it }
         }
 
+        // 2-2) Instagram(1.8.7): 일반 브라우저 UA 에게는 `<title>Instagram</title>` 빈 껍데기만 오고,
+        //      Meta 크롤러 UA 에게는 og:title(본문)·og:url(게시물 주소)·og:image 가 온다.
+        //      `/share/...` 공유 주소도 크롤러가 리다이렉트를 따라가 주고 og:url 에 게시물 주소를 담아 준다.
+        //      크롤러가 막히면 아래 일반 경로로 내려가 WebView 폴백을 그대로 쓴다.
+        if (MetadataHeuristics.isInstagramHost(UrlUtils.domainOf(normalized))) {
+            resolveInstagram(normalized)?.let { return@withContext it }
+        }
+
         // 3) HTML 앞부분만 읽는다. 네이버 블로그는 모바일 주소로 바꿔서.
         val fetchUrl = MetadataHeuristics.fetchUrlFor(normalized)
         val page = fetchHtml(fetchUrl)
@@ -124,7 +134,7 @@ class MetadataResolver(context: Context) {
      * OkHttp 디스크 캐시가 껍데기 응답을 다시 주지 않도록 이 요청만 네트워크로 강제한다.
      */
     private fun resolveThreads(threadsUrl: String): Metadata? {
-        val page = fetchHtml(threadsUrl, THREADS_CRAWLER_UA, forceNetwork = true) ?: return null
+        val page = fetchHtml(threadsUrl, META_CRAWLER_UA, forceNetwork = true) ?: return null
         val data = MetadataHeuristics.parseThreadsHtml(page.head, page.finalUrl) ?: return null
         val canonical = MetadataHeuristics.threadsCanonicalUrl(page.finalUrl)
             .ifBlank { MetadataHeuristics.threadsCanonicalUrl(threadsUrl) }
@@ -133,6 +143,30 @@ class MetadataResolver(context: Context) {
             title = data.title.take(300),
             description = data.description.take(500),
             finalUrl = canonical,
+            reachable = true,
+            viaOEmbed = false,
+            imageUrl = data.imageUrl,
+        )
+    }
+
+    /**
+     * 인스타그램 게시물·릴스·공유 주소를 Meta 의 링크 미리보기 크롤러 UA 로 읽는다(1.8.7).
+     *
+     * `instagram.com` 은 일반 브라우저 UA 에게 자바스크립트로 그리는 빈 껍데기만 주지만,
+     * `facebookexternalhit/1.1` 에게는 `og:title`·`og:description`·`og:image`·`og:url` 을 담아 준다.
+     * `/share/BAkJ3NgEym` 같은 공유 주소는 크롤러가 리다이렉트를 따라가고, `og:url` 에 글쓴이가 붙은
+     * 실제 게시물 주소(`instagram.com/youtubejocoding/reel/DgzsFBqOtEP/`)가 들어온다. 그 주소를
+     * [Metadata.finalUrl] 로 돌려주면 저장된 `url` 이 게시물 주소로 바뀌어 같은 게시물이 한 줄로 합쳐진다.
+     *
+     * OkHttp 디스크 캐시가 일반 UA 로 받아 둔 껍데기를 다시 주지 않도록 이 요청만 네트워크로 강제한다.
+     */
+    private fun resolveInstagram(url: String): Metadata? {
+        val page = fetchHtml(url, META_CRAWLER_UA, forceNetwork = true) ?: return null
+        val data = MetadataHeuristics.parseInstagramHtml(page.head, page.finalUrl) ?: return null
+        return Metadata(
+            title = data.title.take(300),
+            description = data.description.take(500),
+            finalUrl = data.canonicalUrl.ifBlank { page.finalUrl },
             reachable = true,
             viaOEmbed = false,
             imageUrl = data.imageUrl,
@@ -383,7 +417,7 @@ class MetadataResolver(context: Context) {
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/126.0.0.0 Mobile Safari/537.36"
 
-        /** Meta(페이스북·인스타그램·Threads)의 링크 미리보기 크롤러. Threads 만 이 UA 에게 og 태그를 준다. */
-        private const val THREADS_CRAWLER_UA = "facebookexternalhit/1.1"
+        /** Meta(페이스북·인스타그램·Threads)의 링크 미리보기 크롤러. 이 UA 에게만 og 태그가 온다. */
+        private const val META_CRAWLER_UA = "facebookexternalhit/1.1"
     }
 }

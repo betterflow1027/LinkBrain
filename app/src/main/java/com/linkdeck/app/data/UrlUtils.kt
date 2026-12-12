@@ -116,6 +116,7 @@ object UrlUtils {
             host.endsWith("github.com") || host.endsWith("github.blog") -> "GitHub"
             host == "x.com" || host.endsWith(".x.com") || host.endsWith("twitter.com") -> "X"
             host.endsWith("threads.com") || host.endsWith("threads.net") -> "Threads"
+            host.endsWith("instagram.com") -> "Instagram"
             host.endsWith("brunch.co.kr") -> "브런치"
             host.endsWith("blog.naver.com") -> "네이버 블로그"
             host.endsWith("tistory.com") -> "티스토리"
@@ -142,6 +143,7 @@ object UrlUtils {
             low.contains("티스토리") || low.contains("tistory") -> "티스토리"
             low.contains("reddit") -> "Reddit"
             low.contains("threads") -> "Threads"
+            low.contains("instagram") || low.contains("인스타") -> "Instagram"
             low == "x" || low == "twitter" || low == "x (twitter)" || low == "x.com" -> "X"
             else -> null
         }
@@ -149,7 +151,7 @@ object UrlUtils {
 
     fun categoryFor(source: String, host: String, title: String): String {
         if (source == "YouTube") return "영상"
-        if (source in setOf("X", "Threads", "Reddit")) return "커뮤니티·SNS"
+        if (source in setOf("X", "Threads", "Instagram", "Reddit")) return "커뮤니티·SNS"
         if (listOf("dcinside.com", "arca.live", "clien.net", "ppomppu.co.kr", "theqoo.net", "ruliweb.com")
                 .any { host == it || host.endsWith("." + it) }
         ) return "커뮤니티·SNS"

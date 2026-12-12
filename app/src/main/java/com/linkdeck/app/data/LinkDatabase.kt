@@ -151,6 +151,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 db.execSQL(sql)
             }
         }
+        // v12(1.8.7): 인스타그램 링크를 다시 수집하게 한다.
+        // 1.8.6 까지는 일반 브라우저 UA 로만 읽어 `Instagram` 껍데기 제목·빈 썸네일이 남았다.
+        // 이제 크롤러 UA 로 본문·글쓴이·og:image 를 받고 /share/ 주소는 게시물 주소로 바뀐다.
+        if (oldVersion < 12) {
+            for (sql in SchemaUpgrade.instagramStatements(TABLE)) {
+                db.execSQL(sql)
+            }
+        }
     }
 
     /** `PRAGMA table_info` 로 지금 테이블의 컬럼 이름만 읽는다. */
@@ -987,7 +995,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 11
+        const val DB_VERSION = 12
         private const val TAG = "LinkDatabase"
 
         /** id IN (...) 조회·갱신을 한 번에 넘기는 최대 id 수(SQLite 변수 한도보다 넉넉히 작게). */

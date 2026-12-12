@@ -397,7 +397,7 @@ object MetadataHeuristics {
             author.lowercase().startsWith("threads")
         ) "" else author
         if (text.isBlank() && image.isBlank()) return null
-        val cardTitle = threadsCardTitle(text).ifBlank { name }
+        val cardTitle = cardTitleFromText(text).ifBlank { name }
         if (cardTitle.isBlank()) return null
         val description = if (name.isNotBlank() && text.isNotBlank()) "$name · $text" else text
         return ThreadsData(
@@ -438,7 +438,7 @@ object MetadataHeuristics {
     }
 
     /** 카드 한 줄 제목: 첫 문장(20자 뒤의 마침표)까지, 없으면 140자에서 띄어쓰기로 자른다. */
-    private fun threadsCardTitle(text: String): String {
+    private fun cardTitleFromText(text: String): String {
         val t = text.trim()
         if (t.isEmpty()) return ""
         if (t.length <= THREADS_TITLE_MAX) return t
@@ -471,6 +471,225 @@ object MetadataHeuristics {
     private const val THREADS_TITLE_MAX = 140
     private const val THREADS_TITLE_MIN = 40
     private const val THREADS_TITLE_SENTENCE_MIN = 20
+
+    // ------------------------------------------------------------ Instagram (1.8.7)
+
+    /**
+     * Instagram 호스트인지.
+     *
+     * `instagram.com` 은 일반 브라우저 UA 에게 `<title>Instagram</title>` 빈 껍데기만 주지만,
+     * Meta 의 링크 미리보기 크롤러(`facebookexternalhit/1.1`) UA 에게는 `og:title`·`og:url`·
+     * `og:image`·`og:description` 을 모두 담아 준다. 그래서 [MetadataResolver] 가 인스타그램
+     * 주소를 크롤러 UA 로 한 번 더 읽는다(Threads 와 같은 경로 — 1.8.2·1.8.7).
+     *
+     * `l.instagram.com`(짧은 주소 껍데기)은 인스타그램 페이지가 아니므로 여기서 빼 둔다.
+     */
+    fun isInstagramHost(host: String): Boolean {
+        var h = host.lowercase().removePrefix("www.")
+        h = h.removePrefix("m.")
+        return h == "instagram.com"
+    }
+
+    /** 인스타그램 게시물 종류: `/p/` 사진·`/reel/`·`/reels/` 릴스·`/tv/` 영상. */
+    private val INSTAGRAM_KINDS = setOf("p", "reel", "reels", "tv")
+
+    /** 게시물 코드(`DgzsFBqOtEP`). 짧은 주소 조각(`share`, `audio`, `explore`)과 구분하려면 6자 이상이어야 한다. */
+    private val INSTAGRAM_CODE_RE = Regex("^[A-Za-z0-9_-]{6,40}$")
+
+    /** 인스타그램 게시물 주소에서 뽑은 글쓴이(없으면 빈 값)·종류·게시물 코드. */
+    data class InstagramPost(val handle: String, val kind: String, val code: String)
+
+    /**
+     * 인스타그램 게시물 주소(`/p/…`, `/reel/…`, `/reels/…`, `/tv/…`)면 그 조각을 풀어 준다.
+     * 글쓴이가 없는 짧은 주소(`instagram.com/reel/코드/`)도 게시물로 본다(글쓴이는 빈 값).
+     */
+    fun instagramPost(url: String): InstagramPost? {
+        if (!isInstagramHost(UrlUtils.domainOf(url))) return null
+        val rest = url.substringAfter("://", "").substringBefore('?').substringBefore('#')
+        val segments = rest.substringAfter('/', "").split('/').filter { it.isNotBlank() }
+        val index = segments.indexOfFirst { it.lowercase() in INSTAGRAM_KINDS }
+        if (index < 0) return null
+        val code = segments.getOrNull(index + 1).orEmpty()
+        if (!code.matches(INSTAGRAM_CODE_RE)) return null
+        val handle = segments.take(index)
+            .firstOrNull { it.isNotBlank() && !it.startsWith("@") && it.lowercase() !in INSTAGRAM_KINDS }
+            .orEmpty()
+        return InstagramPost(handle, segments[index].lowercase(), code)
+    }
+
+    /**
+     * 인스타그램 앱의 '링크 복사'가 주는 공유용 주소(`instagram.com/share/BAkJ3NgEym`)인지.
+     *
+     * 글쓴이·게시물 코드가 없어 [instagramPost] 가 해석하지 못한다. 크롤러 UA 로 열면 리다이렉트와
+     * `og:url` 로 실제 게시물 주소를 알 수 있다.
+     */
+    fun isInstagramShareUrl(url: String): Boolean {
+        if (!isInstagramHost(UrlUtils.domainOf(url))) return false
+        val rest = url.substringAfter("://", "").substringBefore('?').substringBefore('#')
+        val segments = rest.substringAfter('/', "").split('/').filter { it.isNotBlank() }
+        if (segments.size < 2) return false
+        return segments[0].equals("share", ignoreCase = true) && segments[1].length >= 4
+    }
+
+    /**
+     * 따로 저장할 짧은 게시물 주소 `https://www.instagram.com/{글쓴이}/{종류}/{코드}/`.
+     *
+     * 게시물 주소가 아니면 빈 문자열. 글쓴이를 모르면 글쓴이 없이 만든다
+     * (인스타그램은 글쓴이 없이도 같은 게시물을 연다). 저장 주소를 이 모양으로 맞춰 두면
+     * 같은 릴스를 공유 주소로 한 번, 게시물 주소로 한 번 넣어도 한 줄로 합쳐진다.
+     */
+    fun instagramCanonicalUrl(url: String): String {
+        val post = instagramPost(url) ?: return ""
+        val path = if (post.handle.isNotBlank()) {
+            "${post.handle}/${post.kind}/${post.code}"
+        } else {
+            "${post.kind}/${post.code}"
+        }
+        return "https://www.instagram.com/$path/"
+    }
+
+    /** 크롤러 HTML 에서 뽑은 값. [author] 는 `조코딩 (@youtubejocoding)` 같은 글쓴이 표기. */
+    data class InstagramData(
+        val title: String,
+        val description: String,
+        val imageUrl: String,
+        val canonicalUrl: String,
+        val author: String = "",
+    )
+
+    /**
+     * Meta 크롤러 UA 로 받은 인스타그램 HTML head 에서 게시물 본문·글쓴이·대표 이미지·게시물 주소를 뽑는다.
+     *
+     * 같은 게시물이라도 응답 언어에 따라 `og:title` 모양이 다르다(둘 다 처리한다):
+     *  - `조코딩 on Instagram: "앤트로픽이 공개한 LLM 성능 높여주는 오픈소스"` (en)
+     *  - `Instagram의 조코딩님 : "앤트로픽이 공개한 LLM 성능 높여주는 오픈소스"` (ko)
+     *  - `twitter:title` = `조코딩 (@youtubejocoding) • Instagram 릴스` (릴스·사진·영상)
+     *
+     * - 카드 제목은 **본문(따옴표 안 문장)** 을 쓴다. `Instagram의 …님 :` 같은 꼬리표가 앞에 붙으면
+     *   목록 두 줄 안에서 정작 읽어야 할 본문이 잘려 나가기 때문이다.
+     * - 설명은 `글쓴이 (@아이디) · 172 likes, 6 comments · 2026-12-11` 모양으로 만든다
+     *   (`og:description` 의 `… : "본문"` 에서 본문을 떼고 아이디 중복을 지운다).
+     * - `og:url` 이 게시물 주소면 그 주소를 [InstagramData.canonicalUrl] 로 쓴다. 공유 주소
+     *   (`/share/…`)로 들어와도 여기에 실제 게시물 주소가 들어 있어 저장 주소가 바로잡힌다.
+     *
+     * 껍데기(제목·이미지·글쓴이 모두 없음)면 null.
+     */
+    fun parseInstagramHtml(html: String, baseUrl: String): InstagramData? {
+        if (html.isBlank()) return null
+        val ogTitle = tidy(CaptionText.decodeEntities(metaContent(html, "og:title").orEmpty()))
+        val twitterTitle = tidy(CaptionText.decodeEntities(metaContent(html, "twitter:title").orEmpty()))
+        val ogDescription = tidy(CaptionText.decodeEntities(metaContent(html, "og:description").orEmpty()))
+        val ogUrl = metaContent(html, "og:url").orEmpty().trim()
+        val image = pickImageUrl(
+            listOf(
+                metaContent(html, "og:image:secure_url"),
+                metaContent(html, "og:image"),
+                metaContent(html, "twitter:image"),
+            ),
+            baseUrl,
+        )
+        val canonical = instagramCanonicalUrl(ogUrl).ifBlank { instagramCanonicalUrl(baseUrl) }
+        val handle = instagramHandle(twitterTitle)
+        val author = instagramAuthor(ogTitle).ifBlank { instagramTwitterName(twitterTitle) }
+        val byline = instagramByline(author, handle)
+        val caption = instagramCaption(ogTitle).ifBlank { instagramCaption(ogDescription) }
+        if (caption.isBlank() && image.isBlank() && byline.isBlank()) return null
+        val title = caption
+            .ifBlank { byline }
+            .ifBlank { instagramFallbackTitle(ogTitle, twitterTitle, baseUrl) }
+        // 본문이 비어도(사진 설명 없이 이미지만 오는 응답) 이미지·주소는 살린다. 제목은 빈 값으로 둔다.
+        val description = instagramDescription(ogDescription, handle, byline).ifBlank { caption }
+        return InstagramData(
+            title = cardTitleFromText(title).take(300),
+            description = description.take(500),
+            imageUrl = image,
+            canonicalUrl = canonical,
+            author = byline,
+        )
+    }
+
+    /** `조코딩 on Instagram: "본문"` · `Instagram의 조코딩님 : "본문"` 에서 글쓴이만. */
+    private fun instagramAuthor(ogTitle: String): String {
+        if (ogTitle.isBlank()) return ""
+        val patterns = listOf(
+            Regex("""^(.{1,80}?)\s+on\s+Instagram\s*:""", RegexOption.IGNORE_CASE),
+            Regex("""^Instagram의\s*(.{1,80}?)님\s*:"""),
+            Regex("""^Instagram\s*[-–—:]\s*(.{1,80}?)님"""),
+        )
+        for (pattern in patterns) {
+            val match = pattern.find(ogTitle) ?: continue
+            val name = tidy(match.groupValues[1]).removeSuffix("님").trim()
+            if (name.length > 1 && !name.equals("instagram", ignoreCase = true)) return name.take(80)
+        }
+        return ""
+    }
+
+    /** `조코딩 (@youtubejocoding) • Instagram 릴스` 에서 아이디. */
+    private fun instagramHandle(twitterTitle: String): String {
+        val match = Regex("""\(@([A-Za-z0-9._]{1,40})\)""").find(twitterTitle) ?: return ""
+        return match.groupValues[1]
+    }
+
+    /** `조코딩 (@youtubejocoding) • Instagram 릴스` 에서 글쓴이 이름(og:title 이 없을 때). */
+    private fun instagramTwitterName(twitterTitle: String): String {
+        val head = tidy(twitterTitle.substringBefore("(@").substringBefore("•")).trim()
+        if (head.isEmpty() || head.length > 80) return ""
+        if (head.lowercase().startsWith("instagram")) return ""
+        return head
+    }
+
+    /** 카드에 쓰는 글쓴이 표기: `조코딩 (@youtubejocoding)`. */
+    private fun instagramByline(author: String, handle: String): String = when {
+        author.isNotBlank() && handle.isNotBlank() -> "$author (@$handle)"
+        author.isNotBlank() -> author
+        handle.isNotBlank() -> "@$handle"
+        else -> ""
+    }
+
+    /** `og:title`·`og:description` 의 마지막 따옴표 구간 = 게시물 본문. */
+    private fun instagramCaption(raw: String): String {
+        val text = tidy(CaptionText.decodeEntities(raw))
+        if (text.isBlank()) return ""
+        val quoted = Regex("\"([^\"]{1,500})\"|“([^”]{1,500})”").findAll(text).lastOrNull() ?: return ""
+        val caption = tidy(quoted.groupValues[1].ifEmpty { quoted.groupValues[2] })
+        if (caption.isEmpty() || isPlaceholderTitle(caption, "https://www.instagram.com")) return ""
+        return caption
+    }
+
+    /**
+     * 설명: `글쓴이 (@아이디) · 172 likes, 6 comments · 2026-12-11`.
+     * `og:description` 은 `172 likes, 6 comments - youtubejocoding - December 11, 2026: "본문". `
+     * 모양이라, 본문 앞부분만 남기고 아이디 중복을 지운 뒤 글쓴이를 앞에 붙인다.
+     */
+    private fun instagramDescription(ogDescription: String, handle: String, byline: String): String {
+        if (ogDescription.isBlank()) return byline
+        var head = ogDescription
+        val cut = listOf(head.indexOf(": \""), head.indexOf(": “")).filter { it > 0 }.minOrNull()
+        if (cut != null) head = head.substring(0, cut)
+        if (handle.isNotBlank()) {
+            val id = Regex.escape(handle)
+            head = head
+                .replace(Regex("""(?i)\s*[-–—]\s*@?$id\s+on\s+"""), " · ")
+                .replace(Regex("""(?i)\b@?$id\b"""), "")
+        }
+        head = head
+            .replace(Regex("""\s*[-–—:]\s*[-–—:]\s*"""), " - ")
+            .replace(Regex("""\s{2,}"""), " ")
+            .replace(Regex("""\s*[-–—:·]\s*$"""), "")
+            .trim()
+        if (head.isEmpty()) return byline
+        if (byline.isBlank() || head.contains(byline, ignoreCase = true)) return head
+        return "$byline · $head"
+    }
+
+    /** 본문도 글쓴이도 없을 때: `og:title` → `twitter:title` 중 껍데기가 아닌 것. */
+    private fun instagramFallbackTitle(ogTitle: String, twitterTitle: String, baseUrl: String): String {
+        if (ogTitle.isNotBlank() && !isPlaceholderTitle(ogTitle, baseUrl) && !isUrlLike(ogTitle)) return ogTitle
+        if (twitterTitle.isNotBlank() && !isPlaceholderTitle(twitterTitle, baseUrl) && !isUrlLike(twitterTitle)) {
+            return twitterTitle
+        }
+        return ""
+    }
 
     // ------------------------------------------------------------ 네트워크 없는 썸네일
 

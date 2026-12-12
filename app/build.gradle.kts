@@ -39,8 +39,8 @@ android {
         applicationId = "com.linkdeck.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.8.6"
+        versionCode = 18
+        versionName = "1.8.7"
         vectorDrawables { useSupportLibrary = true }
     }
 

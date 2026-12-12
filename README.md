@@ -14,6 +14,7 @@
 - **1.8.4**: ① Threads 앱의 **공유 주소**(`threads.com/share/BABix4Ssz9`)도 글 본문·글쓴이·썸네일을 채웁니다. 크롤러 UA 로 리다이렉트를 따라 `/@글쓴이/post/번호` 를 확인하고, 429 등으로 막히면 화면에 보이지 않는 WebView 로 한 번 더 따라갑니다. 저장돼 있던 공유 주소 행은 DB v11 에서 자동으로 다시 검토됩니다. ② **수집 오류 신고**를 누르면 신고문이 **클립보드에도 복사**되고(`신고 내용을 복사했어요`), 공유 인텐트는 본문(`EXTRA_TEXT`)만 보냅니다. ③ 상단 바 **`+`** 로 **클립보드의 링크를 바로 추가**합니다 — 창을 열 때 클립보드에 링크가 있으면 미리 채워 두고, 여러 줄을 붙여넣으면 그 안의 링크를 모두 넣은 뒤 제목·썸네일 수집을 바로 시작합니다.
 - **1.8.5**: 목록 제목이 **두 줄**로 보입니다(글자 14.5 → 13.5sp, 행 여백 10 → 9dp 로 한 화면 개수는 거의 유지). 폴더블 펼침·태블릿 **상세 패널 제목**은 22sp·4줄 제한에서 **17sp·줄 수 제한 없음**으로 바꿔 긴 제목도 끝까지 다 보입니다.
 - **1.8.6**: 게시물을 옮기거나 다른 게시물을 고르면 **썸네일이 그 게시물의 그림으로 바로 바뀝니다**. 1.8.5 까지는 썸네일 상태가 주소가 바뀌어도 직전 값을 들고 있어(Compose `produceState` 는 키가 바뀌어도 상태를 초기값으로 되돌리지 않음) 이전 게시물 그림이 남고 새 그림은 받지도 않았습니다. 이제 주소를 키로 상태를 새로 만들어, 캐시에 없는 주소는 첫 프레임부터 빈 판으로 시작합니다. 폴더블 펼침·태블릿 상세 패널에서 다른 링크를 고를 때 **스크롤도 맨 위로** 돌아갑니다(앞 게시물에서 내려 둔 위치가 남지 않음).
+- **1.8.7**: **인스타그램** 게시물·릴스 링크의 **제목(본문)·글쓴이·썸네일**을 채웁니다. `instagram.com` 은 일반 브라우저 UA 에게 `<title>Instagram</title>` 빈 껍데기만 주므로, Threads 와 같은 Meta 링크 미리보기 크롤러(`facebookexternalhit/1.1`)로 읽습니다(키·로그인 없음). 카드 제목은 본문 문장, 설명은 `조코딩 (@youtubejocoding) · 172 likes, 6 comments` 모양이고, `/share/BAkJ3NgEym` 같은 공유 주소는 `og:url` 이 알려 주는 **실제 게시물 주소**(`instagram.com/youtubejocoding/reel/DgzsFBqOtEP/`)로 바뀌어 같은 게시물이 한 줄로 합쳐집니다. 저장돼 있던 인스타그램 행은 DB v12 에서 자동으로 다시 검토됩니다.
 - 앱 안에서 새 버전을 확인하고 내려받아 바로 설치할 수 있습니다.
 
 ## 화면과 기능
@@ -256,6 +257,7 @@ Room·KSP·KAPT·Hilt 는 쓰지 않았습니다. 의존성은 AndroidX(Compose,
 - **X(트위터)**: `publish.twitter.com/oembed` 가 빈 본문을 주면 `api.fxtwitter.com/{아이디}/status/{번호}` JSON 으로 트윗 본문·글쓴이·사진/영상 썸네일을 받아 `@아이디: 본문` 으로 저장합니다.
 - **Threads(1.8.2)**: `threads.com`·`threads.net` 은 일반 브라우저 UA 에게 `<title>Threads</title>` 와 빈 og 태그만 줍니다(자바스크립트로 그리는 껍데기). Meta 가 링크 미리보기를 만들 때 쓰는 `facebookexternalhit/1.1` UA 로 글 주소를 읽으면 `<title>` 에 글 전체 본문, `og:title` 에 `CHOI (@choi.openai) on Threads`, `og:image` 에 실제 글 이미지가 옵니다. LinkDeck 은 이 값으로 **카드 제목은 첫 문장**, **설명은 `글쓴이 · 본문 전체`**, **썸네일은 og:image** 를 채우고, 주소는 `threads.com/@글쓴이/post/글번호` 로 줄여 `shem` 같은 공유 꼬리표를 뗍니다. `share.google` 링크는 리다이렉트가 threads 로 풀린 뒤 같은 방식으로 한 번 더 읽습니다.
 - **Threads 공유 주소(1.8.4)**: Threads 앱의 공유 → '링크 복사'가 주는 `threads.com/share/BABix4Ssz9` 는 글쓴이·글 번호가 없어 1.8.3 까지 빈 카드로 남았습니다. 이제 이 주소는 크롤러 UA 로 먼저 열어 리다이렉트가 끝난 `/@글쓴이/post/번호` 를 확인하고 그 글을 읽습니다. 크롤러에게 429(요청 제한)나 껍데기만 오면 **오프스크린 WebView** 로 한 번 더 열어 자바스크립트 리다이렉트를 따라갑니다(주소가 바뀔 때까지 최대 8초 기다림). 글 주소가 확인되면 저장된 `url` 자체가 `threads.com/@글쓴이/post/번호` 로 바뀌어 같은 글이 한 줄로 합쳐지고, `429` 처럼 둘 다 막히면 그 회차에 시도 표시를 남겨 같은 요청을 반복하지 않습니다.
+- **인스타그램(1.8.7)**: `instagram.com` 게시물(`/p/…`), 릴스(`/reel/…`·`/reels/…`), 영상(`/tv/…`)과 공유 주소(`/share/…`)를 같은 크롤러 UA 로 읽습니다. 크롤러에게는 `og:title`(`조코딩 on Instagram: "본문"` 또는 `Instagram의 조코딩님 : "본문"`), `og:description`, `og:image`, `og:url` 이 모두 오므로 — **카드 제목 = 본문 문장**, **설명 = `글쓴이 (@아이디) · 172 likes, 6 comments`**, **썸네일 = og:image** 로 채웁니다. `og:url` 이 게시물 주소면 저장 주소도 그 주소로 맞춰 `/share/` 공유 주소가 보관함에서 사라지고 같은 릴스가 한 줄로 합쳐집니다. 크롤러도 껍데기만 주면 1.7.0 의 WebView 재시도가 마지막 수단으로 남습니다.
 - ⋮ 메뉴 → **미수집 제목·썸네일 채우기**: `fetched_at`·`image_tried_at` 에 남은 실패 기록을 모두 지우고 **보관함 전체**를 다시 확인합니다(1.8.1). 40건 묶음으로 나눠 끝까지 돌고, 10건마다 목록을 새로 고쳐 제목·썸네일이 바로 보입니다. 풀리지 않는 링크는 그 회차에 실패 표시를 남겨 다음 자동 검토에서 빠지고, 이 메뉴를 다시 누를 때만 재시도합니다.
 
 ## 빌드
@@ -270,20 +272,20 @@ gradle assembleRelease        # → app/build/outputs/apk/release/app-release.ap
 
 릴리스 서명은 `../.keys/keystore.properties`(`storeFile`·`storePassword`·`keyAlias`·`keyPassword`) 또는 환경변수(`LINKDECK_STORE_FILE`, `LINKDECK_STORE_PASSWORD`, `LINKDECK_KEY_ALIAS`, `LINKDECK_KEY_PASSWORD`)에서 읽습니다. 키 파일이 없으면 서명을 건너뛰고 unsigned APK 를 만듭니다.
 
-현재 버전: `versionName 1.8.6`, `versionCode 17`.
+현재 버전: `versionName 1.8.7`, `versionCode 18`.
 
 ## 테스트
 
 ```bash
-./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7/v8/v10/v11·별점·깃발·검색 연산자·fxtwitter·재생목록 RSS·전체 검토(후보 고르기·묶음·무한 반복 없음)·Threads(글 주소·shem 제거·크롤러 head 해석·`/share/` 공유 주소)·수집 오류 신고문(항목별 상태·단축 주소·비밀값 가리기)·붙여넣기 링크 추출(정리·중복·개수)·썸네일 캐시 키(주소→이름·불러오기 판단)
+./tests/run-tests.sh         # URL 정규화·기존 링크 정리/중복 병합·.txt 제목 처리·제목 판정·oEmbed/네이버 변환·유튜브 자막·JSON 백업·og:image 추출·DB v7/v8/v10/v11/v12·별점·깃발·검색 연산자·fxtwitter·재생목록 RSS·전체 검토(후보 고르기·묶음·무한 반복 없음)·Threads(글 주소·shem 제거·크롤러 head 해석·`/share/` 공유 주소)·수집 오류 신고문(항목별 상태·단축 주소·비밀값 가리기)·붙여넣기 링크 추출(정리·중복·개수)·썸네일 캐시 키(주소→이름·불러오기 판단)·인스타그램(게시물/공유 주소·크롤러 head 해석·본문 제목·글쓴이·썸네일·게시물 주소 교체)
 ```
 
 ```bash
-gradle testDebugUnitTest testReleaseUnitTest   # 썸네일 캐시 키 JUnit 테스트(각 6개)
+gradle testDebugUnitTest testReleaseUnitTest   # 썸네일 캐시 키 6개 + 인스타그램 수집 8개 JUnit 테스트
 ```
 
 안드로이드에 의존하지 않는 `MiniJson.kt`·`YouTubeParsing.kt`·`PlaylistRss.kt`·`UrlUtils.kt`·`Link.kt`·`LinkMarks.kt`·`SearchQuery.kt`·`MetadataHeuristics.kt`·`TxtParser.kt`·`BackupJson.kt`·`BackupFormat.kt`·`UrlMigration.kt`·`SchemaUpgrade.kt`·`ErrorReport.kt`·`PasteLinks.kt`·`ThumbnailKey.kt` 와 `tests/Harness.kt` 만
-JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 656개 검사가 통과합니다.
+JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 698개 검사가 통과합니다.
 
 ## 알려진 한계
 
@@ -291,6 +293,7 @@ JDK 17 + Kotlin 컴파일러로 컴파일해 검증합니다. 현재 656개 검�
 - X 본문 대체는 `api.fxtwitter.com`(공개 서드파티 API)에 의존합니다. 이 서비스가 막히면 oEmbed/HTML 결과만 남습니다. 트윗 본문이 곧 링크 제목이 되므로 긴 글은 280자에서 잘립니다.
 - Threads 본문·썸네일은 Threads 가 `facebookexternalhit/1.1`(Meta 의 링크 미리보기 크롤러)에게 주는 og 태그에 의존합니다. Threads 가 이 경로를 막거나 og 태그를 빼면 껍데기 제목(`Threads`)만 남고, 그때는 `⋮ → 미수집 제목·썸네일 채우기` 로 다시 시도합니다. 글 번호 조각(`/video-…`)을 떼고 짧은 주소로 저장하므로 같은 글을 다른 조각으로 공유해도 한 줄로 합쳐집니다.
 - Threads **공유 주소**(`/share/...`)는 크롤러가 리다이렉트를 따라가 주지 않거나(429 요청 제한) 자바스크립트로만 넘어가면 오프스크린 WebView 가 마지막 수단입니다. 그래서 그런 링크는 수집이 최대 8초 늦어지고, 둘 다 막히면 제목·썸네일이 빈 카드로 남습니다(그 회차에 시도 표시를 남겨 반복 요청하지 않음). 글 주소가 확인되면 주소 자체가 글 주소로 바뀝니다.
+- 인스타그램 본문·썸네일도 Meta 크롤러(`facebookexternalhit/1.1`)에게 오는 og 태그에 의존합니다. 인스타그램이 이 경로를 막거나(로그인 벽·요청 제한) 비공개 계정 글을 주면 제목·썸네일이 빈 카드로 남고, 그때는 `⋮ → 미수집 제목·썸네일 채우기` 로 다시 시도합니다. 본문이 긴 릴스는 카드 제목을 첫 문장(없으면 140자)까지만 보여 줍니다.
 - 유튜브 썸네일은 `hqdefault.jpg` 고정이라 영상이 아주 오래됐거나 비공개로 바뀌면 회색 기본 이미지가 보일 수 있습니다.
 - 수집 오류 신고(1.8.3)는 **공유창까지만** 엽니다. 실제 전송은 고른 앱이 하고, 앱 안에서 자동으로 등록·전송하지는 않습니다. 1.8.4 부터 신고문은 클립보드에도 복사되므로, 공유를 받지 못하는 앱을 골랐다면 붙여넣기로 보내면 됩니다. 신고문에는 그 링크의 주소·제목이 들어가므로, 비공개 주소를 신고하면 받는 쪽(피클 등)이 그 주소를 보게 됩니다. `api_key`·`token` 같은 이름의 파라미터 값과 `user:pass@` 계정 정보는 자동으로 가리지만, 이름이 다른 비밀값까지 모두 알아보지는 못합니다.
 - 별점·깃발은 링크마다 하나씩만 붙습니다. 깃발을 색깔별로 여러 개 동시에 쓰지는 않습니다.
