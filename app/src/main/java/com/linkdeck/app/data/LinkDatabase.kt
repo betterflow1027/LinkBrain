@@ -159,6 +159,14 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
                 db.execSQL(sql)
             }
         }
+        // v13(1.8.8): 로그인 벽·차단/오류 화면의 제목(`NAVER 로그인` 등)이 남은 링크를 다시 수집하게 한다.
+        // 이제는 벽이 쿼리에 담아 보낸 실제 목적지 주소를 꺼내 브라우저로 열고, 제목을 못 받으면
+        // 제목을 비운 채 목적지 주소만 남긴다.
+        if (oldVersion < 13) {
+            for (sql in SchemaUpgrade.wallTitleStatements(TABLE)) {
+                db.execSQL(sql)
+            }
+        }
     }
 
     /** `PRAGMA table_info` 로 지금 테이블의 컬럼 이름만 읽는다. */
@@ -604,6 +612,11 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
         finalUrlRaw: String = "",
         /** 최종 페이지의 제목. 로그인·차단 벽 판단에 쓴다. */
         finalTitle: String = "",
+        /**
+         * 저장된 제목이 거짓(로그인 벽·껍데기)인데 새 제목을 받지 못했을 때 제목을 비운다(1.8.8).
+         * `NAVER 로그인` 같은 가짜 제목을 남기지 않고, 다음 수집에서 진짜 제목을 채우게 한다.
+         */
+        clearTitle: Boolean = false,
     ): String? {
         var current = findById(id) ?: return null
 
@@ -632,6 +645,8 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
             (overwriteTitle || current.title.isBlank())
         ) {
             updates.put("title", cleanTitle)
+        } else if (clearTitle && current.title.isNotBlank()) {
+            updates.put("title", "")
         }
         val cleanDescription = description.trim().take(500)
         if (current.description.isBlank() && cleanDescription.isNotBlank()) {
@@ -995,7 +1010,7 @@ class LinkDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME = "linkdeck.db"
-        const val DB_VERSION = 12
+        const val DB_VERSION = 13
         private const val TAG = "LinkDatabase"
 
         /** id IN (...) 조회·갱신을 한 번에 넘기는 최대 id 수(SQLite 변수 한도보다 넉넉히 작게). */

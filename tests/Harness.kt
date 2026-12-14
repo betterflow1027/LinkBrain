@@ -1496,6 +1496,9 @@ fun main() {
     // ---------------------------------------------------------------- 1.8.7 Instagram
     runInstagramTests()
 
+    // ---------------------------------------------------------------- 1.8.8 로그인 벽·차단/오류 화면
+    runLoginWallTests()
+
     println()
     println("결과: 통과 $passed · 실패 $failed")
     if (failed > 0) kotlin.system.exitProcess(1)
@@ -2393,4 +2396,170 @@ private fun runInstagramTests() {
     check("v12 는 인스타그램 행만 다시 수집", sql.contains("'instagram.com'") && sql.contains("'www.instagram.com'"))
     check("v12 는 제목·썸네일 실패를 되돌림", sql.contains("fetched_at = 0") && sql.contains("image_tried_at = 0"))
     check("v12 는 껍데기 제목도 잡음", sql.contains("'instagram'") && sql.contains("'인스타그램'"))
+}
+
+// ================================================================ 1.8.8 로그인 벽·차단/오류 화면
+
+/**
+ * 로그인 벽·차단/오류 화면을 **사이트별 예외가 아니라 공통 규칙**으로 다루는지 확인한다.
+ *
+ * 실제 사슬(2026-12-15 이 작업 환경에서 확인):
+ *   `https://naver.me/FlBCOmXW`
+ *     → 307 → `https://m.smartstore.naver.com/maybomnal/products/13736361827?NaPm=…`
+ *     → 307 → `https://nid.naver.com/nidlogin.login?url=…`  (제목 `NAVER 로그인`)
+ * 서버 회선에서는 스마트스토어 상품 페이지도 429/로그인으로 튕겨 제목을 확인하지 못했다.
+ * 실기기(국내 회선)에서는 WebView 폴백이 상품명을 받는다.
+ */
+private const val WALL_SHORT_URL = "https://naver.me/FlBCOmXW"
+private const val WALL_STORE_URL = "https://m.smartstore.naver.com/maybomnal/products/13736361827"
+private const val WALL_LOGIN_URL = "https://nid.naver.com/nidlogin.login?url=" +
+    "https%3A%2F%2Fm.smartstore.naver.com%2Fmaybomnal%2Fproducts%2F13736361827%3F" +
+    "NaPm%3Dct%253Dmxngw4zd%257Cci%253DERa1d8c2b8"
+private const val WALL_ERROR_TITLE = "[에러] 에러페이지 - 시스템오류"
+
+private fun runLoginWallTests() {
+    // ------------------------------------------------ 짧은 주소
+    check("naver.me 는 리다이렉트 껍데기", MetadataHeuristics.isRedirectWrapper(WALL_SHORT_URL))
+    check("naver.me 는 단축 주소", UrlCanonical.isShortener(WALL_SHORT_URL))
+    check("naver.me 는 검토 대상 껍데기", FullReview.isWrapper(WALL_SHORT_URL))
+    check("목적지 주소는 껍데기 아님", !MetadataHeuristics.isRedirectWrapper(WALL_STORE_URL))
+    eq("naver.me 는 그대로 저장", "https://naver.me/FlBCOmXW", UrlUtils.normalize(WALL_SHORT_URL))
+
+    // ------------------------------------------------ 벽 판정(주소)
+    check("nid.naver.com 로그인 주소는 벽", MetadataHeuristics.isLoginWallUrl(WALL_LOGIN_URL))
+    check("nidlogin 경로도 벽", MetadataHeuristics.isLoginWallUrl("https://nid.naver.com/nidlogin.login"))
+    check(
+        "구글 signin 은 벽",
+        MetadataHeuristics.isLoginWallUrl("https://accounts.google.com/signin/v2/identifier?flowName=GlifWebSignIn"),
+    )
+    check("github /login 은 벽", MetadataHeuristics.isLoginWallUrl("https://github.com/login?return_to=%2Fissues"))
+    check("/auth/ 경로는 벽", MetadataHeuristics.isLoginWallUrl("https://example.com/auth/callback?code=x"))
+    check("스마트스토어 상품은 벽 아님", !MetadataHeuristics.isLoginWallUrl(WALL_STORE_URL))
+    check("보통 글은 벽 아님", !MetadataHeuristics.isLoginWallUrl("https://example.com/posts/42"))
+    check("네이버 블로그 글은 벽 아님", !MetadataHeuristics.isLoginWallUrl("https://blog.naver.com/someone/223456789"))
+    check("UrlCanonical.isWall 도 같은 판정", UrlCanonical.isWall(WALL_LOGIN_URL) && !UrlCanonical.isWall(WALL_STORE_URL))
+
+    // ------------------------------------------------ 벽 판정(제목)
+    check("NAVER 로그인 은 껍데기 제목", MetadataHeuristics.isLoginWallTitle("NAVER 로그인"))
+    check("네이버 로그인 은 껍데기 제목", MetadataHeuristics.isLoginWallTitle("네이버 로그인"))
+    check("네이버 : 로그인 은 껍데기 제목", MetadataHeuristics.isLoginWallTitle("네이버 : 로그인"))
+    check("로그인 은 껍데기 제목", MetadataHeuristics.isLoginWallTitle("로그인"))
+    check("Sign in 은 껍데기 제목", MetadataHeuristics.isLoginWallTitle("Sign in"))
+    check("인스타 로그인 껍데기", MetadataHeuristics.isLoginWallTitle("Instagram 로그인 • Instagram"))
+    check("시스템오류 에러페이지는 껍데기", MetadataHeuristics.isLoginWallTitle(WALL_ERROR_TITLE))
+    check("본문 제목은 벽 아님(쿠팡 로그인 오류)", !MetadataHeuristics.isLoginWallTitle("쿠팡 로그인 오류 해결법"))
+    check("본문 제목은 벽 아님(로그인 없이 보기)", !MetadataHeuristics.isLoginWallTitle("로그인 없이 네이버 블로그 보기"))
+    check("상품명은 벽 아님", !MetadataHeuristics.isLoginWallTitle("마이봄날 안전 도어가드 후기"))
+    check("빈 제목은 벽 아님", !MetadataHeuristics.isLoginWallTitle(""))
+
+    check("제목 껍데기 판정에 벽 규칙 포함", MetadataHeuristics.isPlaceholderTitle("NAVER 로그인", WALL_LOGIN_URL))
+    check("짧은 주소에 붙은 로그인 제목도 껍데기", MetadataHeuristics.isPlaceholderTitle("네이버 : 로그인", WALL_SHORT_URL))
+    check("오류 페이지 제목도 껍데기", MetadataHeuristics.isPlaceholderTitle(WALL_ERROR_TITLE, WALL_STORE_URL))
+    check("최종 주소가 로그인 화면이면 제목 무관", MetadataHeuristics.isPlaceholderTitle("마이봄날 안전 도어가드", WALL_LOGIN_URL))
+    check("상품명은 껍데기 아님", !MetadataHeuristics.isPlaceholderTitle("마이봄날 안전 도어가드", WALL_STORE_URL))
+    check(
+        "로그인 낱말이 든 본문 제목은 껍데기 아님",
+        !MetadataHeuristics.isPlaceholderTitle("쿠팡 로그인 오류 해결법", "https://example.com/a"),
+    )
+    eq("NAVER 로그인 은 제목으로 저장 안 함", false, MetadataHeuristics.shouldReplaceTitle("", 0L, "NAVER 로그인", WALL_LOGIN_URL))
+    eq("진짜 상품명은 제목으로 저장", true, MetadataHeuristics.shouldReplaceTitle("", 0L, "마이봄날 안전 도어가드", WALL_STORE_URL))
+
+    // ------------------------------------------------ 목적지 복원
+    val restored = MetadataHeuristics.destinationUrl(WALL_LOGIN_URL)
+    check("로그인 벽에서 목적지 복원", restored != null && restored.startsWith(WALL_STORE_URL))
+    eq("복원한 목적지의 추적 파라미터 정리", WALL_STORE_URL, UrlUtils.normalize(restored.orEmpty()))
+    eq(
+        "continue 파라미터 복원",
+        "https://mail.google.com/mail/u/0/",
+        MetadataHeuristics.destinationUrl(
+            "https://accounts.google.com/signin/oauth?continue=https%3A%2F%2Fmail.google.com%2Fmail%2Fu%2F0%2F",
+        ),
+    )
+    eq(
+        "redirect_url 파라미터 복원",
+        "https://example.com/post/1",
+        MetadataHeuristics.destinationUrl("https://example.com/login?redirect_url=https%3A%2F%2Fexample.com%2Fpost%2F1"),
+    )
+    eq(
+        "두 번 인코딩된 목적지도 복원",
+        "https://example.com/post/1",
+        MetadataHeuristics.destinationUrl("https://nid.naver.com/nidlogin.login?url=https%253A%252F%252Fexample.com%252Fpost%252F1"),
+    )
+    check("벽이 아닌 주소의 url 쿼리는 무시", MetadataHeuristics.destinationUrl(WALL_STORE_URL) == null)
+    check(
+        "벽이 아닌 일반 페이지의 url 쿼리도 무시",
+        MetadataHeuristics.destinationUrl("https://example.com/watch?url=https%3A%2F%2Fexample.com%2F2") == null,
+    )
+    check("목적지 없는 로그인 주소", MetadataHeuristics.destinationUrl("https://nid.naver.com/nidlogin.login") == null)
+    check(
+        "상대 경로 목적지는 복원 안 함",
+        MetadataHeuristics.destinationUrl("https://nid.naver.com/nidlogin.login?url=%2Fmy%2Fpage") == null,
+    )
+    check(
+        "목적지가 또 로그인 벽이면 복원 안 함",
+        MetadataHeuristics.destinationUrl(
+            "https://nid.naver.com/nidlogin.login?url=https%3A%2F%2Fnid.naver.com%2Fnidlogin.login%3Furl%3Dx",
+        ) == null,
+    )
+
+    // ------------------------------------------------ 주소 교체
+    check("로그인 주소로는 url 교체 안 함", UrlCanonical.replacement(WALL_SHORT_URL, WALL_LOGIN_URL, "") == null)
+    check(
+        "로그인 제목이면 url 교체 안 함",
+        UrlCanonical.replacement(WALL_SHORT_URL, WALL_LOGIN_URL, "NAVER 로그인") == null,
+    )
+    eq("목적지를 복원하면 url 교체", WALL_STORE_URL, UrlCanonical.replacement(WALL_SHORT_URL, WALL_STORE_URL, ""))
+    check(
+        "목적지에 오류 페이지만 왔으면 url 교체 안 함",
+        UrlCanonical.replacement(WALL_SHORT_URL, WALL_STORE_URL, WALL_ERROR_TITLE) == null,
+    )
+
+    // ------------------------------------------------ WebView 폴백
+    check("짧은 주소는 브라우저 폴백", MetadataHeuristics.needsBrowser(WALL_SHORT_URL, WALL_LOGIN_URL, ""))
+    check("스마트스토어 빈 제목은 브라우저 폴백", MetadataHeuristics.needsBrowser(WALL_STORE_URL, WALL_STORE_URL, ""))
+    check(
+        "스마트스토어 오류 페이지는 브라우저 폴백",
+        MetadataHeuristics.needsBrowser(WALL_STORE_URL, WALL_STORE_URL, WALL_ERROR_TITLE),
+    )
+    check(
+        "다른 사이트 로그인 화면도 브라우저 폴백",
+        MetadataHeuristics.needsBrowser("https://example.com/login", "https://example.com/login", "로그인"),
+    )
+    check(
+        "진짜 제목이 있는 보통 글은 폴백 안 함",
+        !MetadataHeuristics.needsBrowser("https://example.com/post/1", "https://example.com/post/1", "논문 제목"),
+    )
+
+    // ------------------------------------------------ 기존 카드 재수집
+    val broken = Link(
+        id = "1",
+        url = WALL_SHORT_URL,
+        date = "2026-12-15",
+        timestamp = "2026-12-15 00:40",
+        title = "NAVER 로그인",
+        source = "기타",
+        category = "기타",
+        domain = "naver.me",
+        imageUrl = "",
+        imageTriedAt = 100L,
+        fetchedAt = 100L,
+    )
+    check("가짜 제목은 진짜 제목 아님", !FullReview.hasRealTitle(broken))
+    check("가짜 제목 카드는 미완료", FullReview.isIncomplete(broken))
+    check("실패 표시가 있으면 자동 검토에서는 빠짐", !FullReview.needsWork(broken, includeFailed = false))
+    check("수동 검토에는 잡힘", FullReview.needsWork(broken, includeFailed = true))
+    check("DB v13 이후에는 자동 검토에 잡힘", FullReview.needsWork(broken.copy(imageTriedAt = 0L, fetchedAt = 0L)))
+
+    val auto = FullReview.whereSql(includeFailed = false)
+    check("자동 검토 SQL 이 껍데기 제목을 고름", auto.contains("LOWER(TRIM(title)) = 'naver 로그인'"))
+    check("자동 검토 SQL 도 실패 표시를 존중", auto.contains("image_tried_at = 0"))
+    val manual = FullReview.whereSql(includeFailed = true)
+    check("수동 검토 SQL 도 껍데기 제목을 고름", manual.contains("LOWER(TRIM(title)) = '[에러] 에러페이지 - 시스템오류'"))
+
+    // ------------------------------------------------ DB v13
+    val sql = SchemaUpgrade.wallTitleStatements("links").joinToString("\n")
+    check("v13 은 제목·썸네일 실패를 되돌림", sql.contains("fetched_at = 0") && sql.contains("image_tried_at = 0"))
+    check("v13 은 네이버 단축·로그인 행도 되돌림", sql.contains("'naver.me'") && sql.contains("'nid.naver.com'"))
+    check("v13 은 껍데기 제목을 되돌림", sql.contains("LOWER(TRIM(title)) = 'naver 로그인'"))
+    check("v13 은 에러페이지 제목도 되돌림", sql.contains("LOWER(TRIM(title)) = '[에러] 에러페이지 - 시스템오류'"))
 }

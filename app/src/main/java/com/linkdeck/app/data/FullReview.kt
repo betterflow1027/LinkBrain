@@ -14,6 +14,9 @@ package com.linkdeck.app.data
  * ([isUnresolvedShare]). 단, 제목·썸네일을 이미 받아 두었으면 다시 잡지 않는다 — 공유 주소가
  * 글 주소로 바뀌지 않아도 보여 줄 것은 다 있는 링크를 앱을 열 때마다 다시 열 이유가 없다.
  *
+ * 1.8.8 부터는 자동 검토도 로그인 벽·차단/오류 화면의 껍데기 제목([placeholderWhere])을 후보로
+ * 본다. 한 번 실패하면 `image_tried_at` 이 남아 다음 회차에서는 빠지므로 반복되지 않는다.
+ *
  * 실패한 링크는 그 회차에 `fetched_at`·`image_tried_at` 을 남겨([LinkDatabase.markFetched] 등)
  * 다음 자동 검토에서는 빠지고, 사용자가 ⋮ → `미수집 제목·썸네일 채우기` 를 누를 때만 다시 잡힌다.
  *
@@ -30,7 +33,8 @@ object FullReview {
      */
     private fun autoWhere(): String =
         "fetched_at = 0" +
-            " OR ((TRIM(title) = '' OR TRIM(image_url) = '' OR ${wrapperWhere()} OR ${shareWhere()})" +
+            " OR ((TRIM(title) = '' OR TRIM(image_url) = '' OR ${placeholderWhere()}" +
+            " OR ${wrapperWhere()} OR ${shareWhere()})" +
             " AND image_tried_at = 0)"
 
     /**

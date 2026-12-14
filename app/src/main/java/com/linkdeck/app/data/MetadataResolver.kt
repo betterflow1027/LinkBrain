@@ -27,6 +27,9 @@ import java.util.concurrent.TimeUnit
  *     글 주소를 알 수 있다. 크롤러도 막히면(429) 실제 브라우저(WebView)로 한 번 더 따라간다(1.8.4).
  *  6) 인스타그램도 같은 이유로 크롤러 UA 로 읽는다. 일반 UA 에게는 빈 껍데기만 오고,
  *     크롤러에게는 og:title(본문)·og:url(게시물 주소)·og:image 가 온다(1.8.7).
+ *  7) 로그인 벽·차단/오류 화면에 튕기면(1.8.8) 벽이 쿼리에 담아 보낸 실제 목적지
+ *     (`url`·`continue`·`redirect_uri` …)를 꺼내 그 주소로 브라우저를 연다. 그래도 안 되면
+ *     로그인 주소 대신 목적지 주소만 남기고 제목은 비운다.
  * 사이트별 규칙은 [MetadataHeuristics] 에 있어 JVM 테스트로 확인한다.
  */
 class MetadataResolver(context: Context) {
@@ -102,10 +105,27 @@ class MetadataResolver(context: Context) {
 
         val htmlTitle = page?.let { titleOf(it.doc, it.finalUrl, normalized) }.orEmpty()
 
-        // 4) 짧은 주소·자바스크립트 전용 페이지는 실제 브라우저로 한 번 더 열어 본다.
-        if (page == null || MetadataHeuristics.needsBrowser(normalized, page.finalUrl, htmlTitle)) {
-            resolveWithBrowser(normalized, page?.let { descriptionOf(it.doc) }.orEmpty())?.let {
+        // 4) 로그인 벽에 튕겼으면 벽이 쿼리에 담아 보낸 실제 목적지를 꺼낸다(1.8.8).
+        //    `naver.me/…` → 스마트스토어 → `nid.naver.com/nidlogin.login?url=…` 같은 사슬이 그렇다.
+        val restoredTarget = MetadataHeuristics.destinationUrl(page?.finalUrl.orEmpty())
+
+        // 5) 짧은 주소·자바스크립트 전용 페이지·로그인 벽/오류 화면은 실제 브라우저로 한 번 더 열어 본다.
+        //    목적지를 복원했으면 로그인 화면 대신 그 목적지로 연다.
+        if (
+            page == null ||
+            MetadataHeuristics.needsBrowser(normalized, page.finalUrl, htmlTitle) ||
+            restoredTarget != null
+        ) {
+            resolveWithBrowser(
+                url = restoredTarget ?: normalized,
+                fallbackDescription = page?.let { descriptionOf(it.doc) }.orEmpty(),
+            )?.let {
                 return@withContext it
+            }
+            // 브라우저로도 목적지를 열지 못했어도 로그인 주소·가짜 제목은 남기지 않는다.
+            // 실제 목적지 주소만 남기고 제목은 비워 둔다.
+            if (restoredTarget != null) {
+                return@withContext Metadata("", "", restoredTarget, reachable = true)
             }
         }
 
@@ -197,20 +217,33 @@ class MetadataResolver(context: Context) {
         )
     }
 
-    /** 오프스크린 WebView 로 최종 주소·제목을 읽는다. 쓸 만한 제목이 없으면 null. */
+    /**
+     * 오프스크린 WebView 로 최종 주소·제목을 읽는다. 쓸 만한 제목이 없으면 null.
+     *
+     * 1.8.8: 브라우저에서도 로그인 벽으로 튕겼으면 쿼리에서 실제 목적지를 꺼내, 로그인 주소 대신
+     * 그 주소를 [Metadata.finalUrl] 로 삼고 제목은 비운다(가짜 제목을 저장하지 않는다).
+     */
     private suspend fun resolveWithBrowser(url: String, fallbackDescription: String): Metadata? {
         val web = webBrowser.resolve(url) ?: return null
+        val restored = MetadataHeuristics.destinationUrl(web.finalUrl)
+        val finalUrl = restored ?: web.finalUrl
         val title = web.title.trim()
-        if (title.isEmpty()) return null
-        if (MetadataHeuristics.isPlaceholderTitle(title, web.finalUrl)) return null
+        val usableTitle = title.isNotEmpty() && !MetadataHeuristics.isPlaceholderTitle(title, finalUrl)
+        // 제목도 목적지도 쓸 만한 것이 없으면 이번 시도는 실패로 돌린다.
+        if (!usableTitle && restored == null) return null
         return Metadata(
-            title = title.take(300),
-            description = web.description.ifBlank { fallbackDescription }.take(500),
-            finalUrl = web.finalUrl,
+            title = if (usableTitle) title.take(300) else "",
+            description = if (usableTitle) {
+                web.description.ifBlank { fallbackDescription }.take(500)
+            } else {
+                // 로그인 화면의 설명은 목적지와 상관없다.
+                fallbackDescription.take(500)
+            },
+            finalUrl = finalUrl,
             reachable = true,
             viaOEmbed = false,
             imageUrl = web.imageUrl.ifBlank {
-                MetadataHeuristics.offlineThumbnail(url, web.finalUrl)
+                MetadataHeuristics.offlineThumbnail(url, finalUrl)
             },
         )
     }

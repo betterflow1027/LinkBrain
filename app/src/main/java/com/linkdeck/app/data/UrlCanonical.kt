@@ -28,51 +28,14 @@ object UrlCanonical {
         return SHORTENER_HOSTS.any { host == it || host.endsWith(".$it") }
     }
 
-    /** 로그인·인증 화면을 내려 주는 호스트. */
-    private val WALL_HOSTS = listOf(
-        "accounts.google.com", "consent.google.com", "consent.youtube.com", "accounts.youtube.com",
-        "nid.naver.com", "login.naver.com", "auth.naver.com", "accounts.naver.com",
-        "accounts.kakao.com", "kauth.kakao.com", "logins.daum.net", "login.daum.net",
-        "login.microsoftonline.com", "login.live.com", "account.microsoft.com",
-        "appleid.apple.com", "signin.aws.amazon.com", "passport.twitch.tv",
-        "accounts.spotify.com", "login.yahoo.com", "auth.instagram.com",
-    )
-
-    /** 경로 한 칸이 이 중 하나면 로그인·동의·차단 화면으로 본다. */
-    private val WALL_SEGMENTS = setOf(
-        "login", "signin", "sign-in", "sign_in", "log-in", "logon", "logout",
-        "auth", "oauth", "authorize", "consent", "checkpoint", "challenge",
-        "captcha", "verify", "sorry", "blocked",
-    )
-
-    /** 페이지 제목에 이 말이 있으면 벽으로 본다. */
-    private val WALL_TITLE_HINTS = listOf(
-        "before you continue", "before continuing", "verify you are human",
-        "unusual traffic", "captcha", "attention required", "access denied",
-        "access blocked", "just a moment", "bot verification", "are you a robot",
-        "로그인이 필요", "로그인 후", "본인 확인", "자동 입력 방지", "접근이 차단",
-        "비정상적인 접근", "페이지를 찾을 수 없", "오류가 발생",
-    )
-
-    /** 주소에서 경로만 뽑는다(스킴·호스트·쿼리 제외). */
-    private fun pathOf(url: String): String {
-        val rest = url.trim().substringAfter("://", "")
-        val noQuery = rest.substringBefore('?').substringBefore('#')
-        return noQuery.substringAfter('/', "")
-    }
-
-    /** 이 주소가 로그인·동의·차단/오류 화면인지. [title] 은 그 페이지의 제목(있으면). */
-    fun isWall(url: String, title: String = ""): Boolean {
-        val target = url.trim()
-        if (target.isEmpty()) return true
-        val host = UrlUtils.domainOf(target)
-        if (host.isEmpty()) return true
-        if (WALL_HOSTS.any { host == it || host.endsWith(".$it") }) return true
-        val segments = pathOf(target).lowercase().split('/', '?', '#').filter { it.isNotBlank() }
-        if (segments.any { it in WALL_SEGMENTS }) return true
-        val t = title.trim().lowercase()
-        return t.isNotEmpty() && WALL_TITLE_HINTS.any { t.contains(it) }
-    }
+    /**
+     * 이 주소가 로그인·동의·차단/오류 화면인지. [title] 은 그 페이지의 제목(있으면).
+     *
+     * 호스트·경로·제목 규칙은 [MetadataHeuristics.isLoginWallUrl]·[MetadataHeuristics.isLoginWallTitle]
+     * 한 곳에 모아 둔다(1.8.8). 로그인 벽 판정을 여기저기 따로 두면 사이트가 늘 때마다 한쪽만 고치게 된다.
+     */
+    fun isWall(url: String, title: String = ""): Boolean =
+        MetadataHeuristics.isLoginWallUrl(url) || MetadataHeuristics.isLoginWallTitle(title)
 
     /**
      * `url` 을 바꿀 목적지 주소. 바꾸지 않을 때(같은 주소·벽·아직 짧은 주소)는 null.

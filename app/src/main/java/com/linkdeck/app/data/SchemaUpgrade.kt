@@ -164,4 +164,39 @@ object SchemaUpgrade {
     val INSTAGRAM_HOSTS: List<String> = listOf(
         "instagram.com", "www.instagram.com",
     )
+
+    /**
+     * DB v13(1.8.8): 로그인 벽·차단/오류 화면의 제목이 저장된 링크를 다시 수집하게 한다.
+     *
+     * 1.8.7 까지는 `naver.me` 같은 짧은 주소가 `nid.naver.com/nidlogin.login?url=…` 로 튕길 때
+     * 그 로그인 페이지의 제목(`NAVER 로그인`)을 진짜 제목으로 저장했다. 이제는 벽이 쿼리에 담아 보낸
+     * 실제 목적지 주소를 꺼내 브라우저로 열고, 제목을 못 받으면 제목을 비운 채 목적지 주소만 남긴다.
+     * `fetched_at`·`image_tried_at` 을 0 으로 되돌리면 업데이트 후 앱을 열 때 자동 검토가 그 카드를
+     * 다시 잡는다.
+     */
+    fun wallTitleStatements(table: String = LINKS_TABLE): List<String> {
+        val exact = WALL_TITLES
+            .map { it.replace("'", "''") }
+            .joinToString(" OR ") { "LOWER(TRIM(title)) = '$it'" }
+        val domains = WALL_HOSTS.joinToString(", ") { "'$it'" }
+        return listOf(
+            "UPDATE $table SET fetched_at = 0, image_tried_at = 0 " +
+                "WHERE domain IN ($domains) " +
+                "OR ($exact) " +
+                "OR LOWER(TRIM(title)) LIKE '%로그인' " +
+                "OR LOWER(TRIM(title)) LIKE '%login'"
+        )
+    }
+
+    /** 로그인 벽이 목적지로 넘어가기 전에 머무는 단축 주소·로그인 호스트. */
+    val WALL_HOSTS: List<String> = listOf(
+        "naver.me", "nid.naver.com",
+    )
+
+    /** 껍데기로 저장된 로그인·오류 화면 제목. */
+    private val WALL_TITLES: List<String> = listOf(
+        "naver 로그인", "네이버 로그인", "네이버 : 로그인", "네이버 로그인 : naver",
+        "[에러] 에러페이지 - 시스템오류", "에러페이지 - 시스템오류", "시스템오류",
+        "로그인", "login", "sign in", "signin",
+    )
 }

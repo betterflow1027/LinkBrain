@@ -1,5 +1,6 @@
 package com.linkdeck.app.data
 
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
@@ -42,6 +43,10 @@ object MetadataHeuristics {
         "youtube", "네이버 블로그", "naver blog", "x", "twitter", "x (twitter)",
         "instagram", "인스타그램", "threads", "로그인", "login", "sign in", "signin",
         "카카오톡", "kakaotalk",
+        // 로그인 벽·차단/오류 화면 (1.8.8). `naver.me` 가 `nid.naver.com` 으로 튕길 때
+        // 이 껍데기 제목이 진짜 제목으로 저장되던 것들이다.
+        "naver 로그인", "네이버 로그인", "네이버 : 로그인", "네이버 로그인 : naver", "naver",
+        "[에러] 에러페이지 - 시스템오류", "에러페이지 - 시스템오류", "시스템오류",
     )
 
     /** 제목 자리에 딸려 오는 대화 표시. */
@@ -54,6 +59,8 @@ object MetadataHeuristics {
     private val REDIRECT_WRAPPER_HOSTS = setOf(
         "share.google", "search.app", "t.co", "l.instagram.com", "l.facebook.com",
         "bit.ly", "bitly.com", "tinyurl.com", "goo.gl", "lnk.to", "link.naver.com",
+        // 네이버 단축 주소(1.8.8). `naver.me/…` 는 307 로 목적지(스마트스토어 등)를 알려 준다.
+        "naver.me",
     )
 
     private val X_HOSTS = setOf("x.com", "twitter.com", "mobile.twitter.com", "www.twitter.com")
@@ -61,7 +68,148 @@ object MetadataHeuristics {
     /** 자바스크립트로 화면을 그려 OkHttp 로는 제목을 얻기 어려운 사이트. */
     private val BROWSER_ONLY_HOSTS = setOf(
         "instagram.com", "threads.net", "threads.com", "facebook.com", "tiktok.com", "linkedin.com",
+        // 네이버 스마트스토어·브랜드스토어. 서버 요청에는 빈 껍데기나 오류 페이지만 오고
+        // 상품명은 자바스크립트로 그린다(1.8.8).
+        "smartstore.naver.com", "brand.naver.com",
     )
+
+    // ------------------------------------------------------------ 로그인 벽·차단 페이지 (1.8.8)
+
+    /**
+     * 로그인·인증·동의 화면을 내려 주는 호스트.
+     *
+     * 짧은 주소는 목적지로 바로 가지 않고 로그인 화면으로 튕기는 일이 잦다
+     * (`naver.me/…` → 스마트스토어 → `nid.naver.com/nidlogin.login?url=…`). 사이트마다 따로
+     * 고치지 않도록 호스트·경로·제목 세 가지 규칙으로 묶어 판단한다.
+     */
+    private val LOGIN_HOSTS = setOf(
+        "nid.naver.com", "login.naver.com", "auth.naver.com", "accounts.naver.com",
+        "accounts.google.com", "consent.google.com", "consent.youtube.com", "accounts.youtube.com",
+        "accounts.kakao.com", "kauth.kakao.com", "logins.daum.net", "login.daum.net",
+        "login.microsoftonline.com", "login.live.com", "account.microsoft.com",
+        "appleid.apple.com", "signin.aws.amazon.com", "passport.twitch.tv",
+        "accounts.spotify.com", "login.yahoo.com", "auth.instagram.com", "login.facebook.com",
+    )
+
+    /** 경로 한 칸이 이 중 하나면 로그인·인증·차단 화면으로 본다. */
+    private val LOGIN_PATH_SEGMENTS = setOf(
+        "login", "signin", "sign-in", "sign_in", "log-in", "logon", "logout",
+        "auth", "oauth", "authorize", "consent", "checkpoint", "challenge",
+        "captcha", "verify", "sorry", "blocked",
+    )
+
+    /** 제목에 이 말이 있으면 길이와 상관없이 로그인 벽·차단/오류 화면의 껍데기다. */
+    private val STRONG_WALL_HINTS = listOf(
+        "에러페이지", "error page", "시스템오류", "시스템 오류", "오류가 발생",
+        "접근이 차단", "비정상적인 접근", "이용이 제한", "before you continue",
+        "verify you are human", "unusual traffic", "attention required", "access denied",
+        "access blocked", "just a moment", "bot verification", "are you a robot",
+        "로그인이 필요", "로그인 후 다시",
+    )
+
+    /** 제목이 로그인 껍데기인지 알려 주는 낱말. */
+    private val LOGIN_WORDS = listOf("로그인", "login", "sign in", "signin", "sign-in", "log in")
+
+    /** 호스트가 로그인·인증 화면인지. */
+    fun isLoginWallHost(host: String): Boolean {
+        val h = host.lowercase().removePrefix("www.")
+        if (h.isEmpty()) return false
+        return LOGIN_HOSTS.any { h == it || h.endsWith(".$it") }
+    }
+
+    /**
+     * 주소만 보고 로그인·인증·차단 화면이라 판단한다.
+     *
+     * 빈 주소는 지금까지처럼 '벽'으로 본다(벽 판정에 쓰는 [UrlCanonical.isWall] 의 기존 뜻).
+     */
+    fun isLoginWallUrl(url: String): Boolean {
+        val target = url.trim()
+        if (target.isEmpty()) return true
+        val host = UrlUtils.domainOf(target)
+        if (host.isEmpty()) return true
+        if (isLoginWallHost(host)) return true
+        val rest = target.substringAfter("://", "")
+        val path = rest.substringAfter('/', "").substringBefore('?').substringBefore('#')
+        val segments = path.lowercase().split('/').filter { it.isNotBlank() }
+        return segments.any { it in LOGIN_PATH_SEGMENTS }
+    }
+
+    /**
+     * 제목만 보고 로그인 벽·차단/오류 화면의 껍데기라 판단한다.
+     *
+     * `NAVER 로그인` · `네이버 : 로그인` · `[에러] 에러페이지 - 시스템오류` 처럼 제목 전체가
+     * 껍데기일 때만 참이다. `쿠팡 로그인 오류 해결법` 같은 본문 제목을 벽으로 오인하지 않도록
+     * 로그인 낱말이 제목의 낱말 세 개 안쪽에 있을 때로 좁힌다.
+     */
+    fun isLoginWallTitle(title: String): Boolean {
+        val t = tidy(title).lowercase()
+        if (t.isEmpty()) return false
+        if (STRONG_WALL_HINTS.any { t.contains(it) }) return true
+        if (LOGIN_WORDS.none { t.contains(it) }) return false
+        val words = t
+            .split(' ', '\t', '·', '•', '|', ':', '-', '–', '—', '/', '(', ')', '[', ']')
+            .map { it.trim('.', ',', '\'', '"') }
+            .filter { it.isNotEmpty() }
+        return words.isNotEmpty() && words.size <= 3
+    }
+
+    /**
+     * 목적지 주소를 담는 쿼리 이름. `url`, `continue`, `redirect_uri` 처럼 사이트마다 다르다.
+     * 앞에서부터 먼저 걸리는 값을 쓴다.
+     */
+    private val DESTINATION_PARAMS = listOf(
+        "url", "redirect_url", "redirect_uri", "redirect", "returnurl", "return_url",
+        "returnto", "return_to", "returl", "next", "next_url", "nexturl", "continue",
+        "destination", "dest", "goto", "target_url", "u",
+    )
+
+    /**
+     * 로그인 벽 주소의 쿼리에서 **원래 가려던 주소**를 복원한다(1.8.8).
+     *
+     * `https://nid.naver.com/nidlogin.login?url=https%3A%2F%2Fm.smartstore.naver.com%2F…` 처럼
+     * 벽이 목적지를 쿼리에 담아 보내는 경우가 많다. 그 주소를 꺼내면 로그인 화면 대신 실제 상품·글
+     * 주소로 브라우저를 열어 볼 수 있고, 보관함에 로그인 화면 주소가 저장되지도 않는다.
+     *
+     * - [url] 이 로그인 벽이 아니면(쿼리에 우연히 `url=` 이 있는 정상 페이지) null.
+     * - 꺼낸 값이 `http(s)://` 로 시작하지 않거나, 그 자체가 또 로그인 벽이면 null.
+     */
+    fun destinationUrl(url: String): String? {
+        if (url.isBlank() || !isLoginWallUrl(url)) return null
+        val query = url.substringAfter('?', "").substringBefore('#')
+        if (query.isEmpty()) return null
+        val params = query.split('&').mapNotNull { segment ->
+            val value = segment.substringAfter('=', "")
+            if (value.isBlank()) null else segment.substringBefore('=').lowercase() to value
+        }
+        for (name in DESTINATION_PARAMS) {
+            val raw = params.firstOrNull { it.first == name }?.second ?: continue
+            val target = decodeDestination(raw) ?: continue
+            val host = UrlUtils.domainOf(target)
+            if (host.isEmpty() || isLoginWallHost(host)) continue
+            return target
+        }
+        return null
+    }
+
+    /**
+     * 쿼리 값에 한두 번 더 인코딩된 주소를 푼다.
+     * 값 안의 `+` 는 주소의 일부이므로 공백으로 풀리지 않게 `%2B` 로 바꿔 둔다.
+     */
+    private fun decodeDestination(raw: String): String? {
+        var value = raw.trim()
+        repeat(3) {
+            if (isHttpUrl(value)) return value
+            val decoded = runCatching {
+                URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+            }.getOrNull() ?: return null
+            if (decoded == value) return null
+            value = decoded.trim()
+        }
+        return value.takeIf { isHttpUrl(it) }
+    }
+
+    private fun isHttpUrl(value: String): Boolean =
+        value.startsWith("http://", true) || value.startsWith("https://", true)
 
     // ------------------------------------------------------------ 제목 판정
 
@@ -70,7 +218,11 @@ object MetadataHeuristics {
         val t = title.trim().lowercase()
         if (t.isEmpty()) return true
         if (t in PLACEHOLDER_TITLES) return true
+        // 로그인 벽·차단/오류 화면의 껍데기 제목(`NAVER 로그인`, `[에러] 에러페이지 - 시스템오류` …).
+        if (isLoginWallTitle(t)) return true
         val host = UrlUtils.domainOf(baseUrl)
+        // 최종 주소가 로그인 화면이면 그 제목은 무엇이든 껍데기다.
+        if (host.isNotEmpty() && isLoginWallHost(host)) return true
         if (host.isNotEmpty() && (t == host || t == "www.$host")) return true
         if (t.length <= 2) return true
         if (t.contains("just a moment")) return true
@@ -233,15 +385,18 @@ object MetadataHeuristics {
     /**
      * HTML 을 받아 왔는데도 브라우저(WebView)로 한 번 더 열어 볼지.
      *
-     * - 짧은 주소(share.google·search.app·t.co)에 머물렀거나 원래 주소가 짧은 주소면 다시 연다.
-     * - 제목이 비었고 X·인스타그램처럼 자바스크립트로 그리는 사이트면 다시 연다.
+     * - 짧은 주소(share.google·search.app·t.co·naver.me)에 머물렀거나 원래 주소가 짧은 주소면 다시 연다.
+     * - 제목이 비었거나 껍데기(로그인 벽·차단/오류 화면·사이트 이름)면 다음 경우에 다시 연다.
+     *   · X·인스타그램·스마트스토어처럼 자바스크립트로 화면을 그리는 사이트
+     *   · 로그인 벽·차단/오류 화면(브라우저에서만 목적지로 넘어가는 곳이 있다)
      */
     fun needsBrowser(originalUrl: String, finalUrl: String, title: String): Boolean {
         if (isRedirectWrapper(originalUrl) || isRedirectWrapper(finalUrl)) return true
-        if (title.isBlank()) {
-            return isBrowserOnlyHost(UrlUtils.domainOf(finalUrl.ifBlank { originalUrl }))
-        }
-        return false
+        if (title.isNotBlank() && !isPlaceholderTitle(title, finalUrl)) return false
+        val target = finalUrl.ifBlank { originalUrl }
+        return isBrowserOnlyHost(UrlUtils.domainOf(target)) ||
+            isLoginWallUrl(target) ||
+            isLoginWallTitle(title)
     }
 
     // ------------------------------------------------------------ X(트위터) 본문 대체 경로
