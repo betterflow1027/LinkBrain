@@ -98,13 +98,26 @@ object MetadataHeuristics {
         "captcha", "verify", "sorry", "blocked",
     )
 
-    /** 제목에 이 말이 있으면 길이와 상관없이 로그인 벽·차단/오류 화면의 껍데기다. */
-    private val STRONG_WALL_HINTS = listOf(
+    /**
+     * 제목만 보고 **껍데기라고 확신할 수 있는** 말. 제목을 지울 때도 쓴다.
+     * (`에러페이지`·`시스템오류` 는 본문 제목으로 쓰이지 않는다)
+     */
+    private val SHELL_TITLE_HINTS = listOf(
         "에러페이지", "error page", "시스템오류", "시스템 오류", "오류가 발생",
         "접근이 차단", "비정상적인 접근", "이용이 제한", "before you continue",
-        "verify you are human", "unusual traffic", "attention required", "access denied",
+        "verify you are human", "attention required", "access denied",
         "access blocked", "just a moment", "bot verification", "are you a robot",
-        "로그인이 필요", "로그인 후 다시",
+        "로그인이 필요",
+    )
+
+    /**
+     * 주소를 바꿀지·브라우저로 다시 열지 판단할 때 함께 보는 말.
+     * `captcha`·`본인 확인` 처럼 기술 글 제목에도 들어가는 말이 있어서, 제목을 지우는 데는 쓰지 않는다.
+     * (1.8.7 이전 `UrlCanonical.WALL_TITLE_HINTS` 와 같은 넓이)
+     */
+    private val WALL_TITLE_HINTS = SHELL_TITLE_HINTS + listOf(
+        "captcha", "unusual traffic", "before continuing", "본인 확인", "자동 입력 방지",
+        "로그인 후", "페이지를 찾을 수 없", "접근이 제한",
     )
 
     /** 제목이 로그인 껍데기인지 알려 주는 낱말. */
@@ -135,16 +148,32 @@ object MetadataHeuristics {
     }
 
     /**
-     * 제목만 보고 로그인 벽·차단/오류 화면의 껍데기라 판단한다.
+     * 제목만 보고 로그인 벽·차단/오류 화면이라 판단한다(주소 교체·브라우저 폴백 판단에 쓴다).
      *
      * `NAVER 로그인` · `네이버 : 로그인` · `[에러] 에러페이지 - 시스템오류` 처럼 제목 전체가
      * 껍데기일 때만 참이다. `쿠팡 로그인 오류 해결법` 같은 본문 제목을 벽으로 오인하지 않도록
-     * 로그인 낱말이 제목의 낱말 세 개 안쪽에 있을 때로 좁힌다.
+     * 로그인 낱말이 제목의 낱말 세 개 안쪽에 있을 때로 좁혔다.
      */
     fun isLoginWallTitle(title: String): Boolean {
         val t = tidy(title).lowercase()
         if (t.isEmpty()) return false
-        if (STRONG_WALL_HINTS.any { t.contains(it) }) return true
+        if (WALL_TITLE_HINTS.any { t.contains(it) }) return true
+        return isLoginShellWord(t)
+    }
+
+    /**
+     * 제목 자리에 저장하면 안 되는 껍데기인지([isLoginWallTitle] 보다 좁은 규칙).
+     * `captcha`·`본인 확인` 처럼 기술 글 제목에도 들어가는 말은 빼서, 본문 제목을 지우지 않는다.
+     */
+    fun isLoginShellTitle(title: String): Boolean {
+        val t = tidy(title).lowercase()
+        if (t.isEmpty()) return false
+        if (SHELL_TITLE_HINTS.any { t.contains(it) }) return true
+        return isLoginShellWord(t)
+    }
+
+    /** 제목 전체가 로그인 껍데기인지: 로그인 낱말이 있고 제목 낱말이 세 개 이하. */
+    private fun isLoginShellWord(t: String): Boolean {
         if (LOGIN_WORDS.none { t.contains(it) }) return false
         val words = t
             .split(' ', '\t', '·', '•', '|', ':', '-', '–', '—', '/', '(', ')', '[', ']')
@@ -219,7 +248,7 @@ object MetadataHeuristics {
         if (t.isEmpty()) return true
         if (t in PLACEHOLDER_TITLES) return true
         // 로그인 벽·차단/오류 화면의 껍데기 제목(`NAVER 로그인`, `[에러] 에러페이지 - 시스템오류` …).
-        if (isLoginWallTitle(t)) return true
+        if (isLoginShellTitle(t)) return true
         val host = UrlUtils.domainOf(baseUrl)
         // 최종 주소가 로그인 화면이면 그 제목은 무엇이든 껍데기다.
         if (host.isNotEmpty() && isLoginWallHost(host)) return true

@@ -82,6 +82,17 @@ class MetadataHeuristicsWallTest {
     }
 
     @Test
+    fun wideRuleForUrlDecisionsAndNarrowRuleForTitles() {
+        // 기술 글 제목에도 들어가는 말은 주소 판단에만 쓰고, 제목은 지우지 않는다.
+        assertTrue(MetadataHeuristics.isLoginWallTitle("reCAPTCHA 적용기"))
+        assertFalse(MetadataHeuristics.isLoginShellTitle("reCAPTCHA 적용기"))
+        assertFalse(MetadataHeuristics.isLoginShellTitle("쿠팡 로그인 오류 해결법"))
+        // 404·차단 문구는 1.8.7 처럼 벽으로 본다(주소를 그 페이지로 바꾸지 않는다).
+        assertTrue(MetadataHeuristics.isLoginWallTitle("페이지를 찾을 수 없습니다"))
+        assertTrue(UrlCanonical.isWall("https://example.com/gone", "페이지를 찾을 수 없습니다"))
+    }
+
+    @Test
     fun placeholderTitlesCoverWallsAndKeepRealTitles() {
         assertTrue(MetadataHeuristics.isPlaceholderTitle("NAVER 로그인", loginUrl))
         assertTrue(MetadataHeuristics.isPlaceholderTitle("네이버 : 로그인", shortUrl))

@@ -2451,6 +2451,15 @@ private fun runLoginWallTests() {
     check("본문 제목은 벽 아님(로그인 없이 보기)", !MetadataHeuristics.isLoginWallTitle("로그인 없이 네이버 블로그 보기"))
     check("상품명은 벽 아님", !MetadataHeuristics.isLoginWallTitle("마이봄날 안전 도어가드 후기"))
     check("빈 제목은 벽 아님", !MetadataHeuristics.isLoginWallTitle(""))
+    // 넓은 규칙(주소 교체·폴백)과 좁은 규칙(제목 지우기)을 나눠 둔다.
+    check("captcha 든 기술 글 제목은 지우지 않음", !MetadataHeuristics.isLoginShellTitle("reCAPTCHA 적용기"))
+    check("같은 제목도 주소 판단에는 넓게", MetadataHeuristics.isLoginWallTitle("reCAPTCHA 적용기"))
+    check("404 제목은 주소 판단에서 벽", MetadataHeuristics.isLoginWallTitle("페이지를 찾을 수 없습니다"))
+    check(
+        "404 제목이면 주소도 안 바꿈",
+        UrlCanonical.isWall("https://example.com/gone", "페이지를 찾을 수 없습니다"),
+    )
+    check("본문 제목은 껍데기 아님(좁은 규칙)", !MetadataHeuristics.isLoginShellTitle("쿠팡 로그인 오류 해결법"))
 
     check("제목 껍데기 판정에 벽 규칙 포함", MetadataHeuristics.isPlaceholderTitle("NAVER 로그인", WALL_LOGIN_URL))
     check("짧은 주소에 붙은 로그인 제목도 껍데기", MetadataHeuristics.isPlaceholderTitle("네이버 : 로그인", WALL_SHORT_URL))

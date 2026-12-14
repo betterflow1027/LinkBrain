@@ -24,6 +24,8 @@
 - `isLoginWallUrl(url)` — 호스트 + 경로 한 칸(`login`·`signin`·`auth`·`oauth`·`consent`·`captcha`·`verify` …).
 - `isLoginWallTitle(title)` — `NAVER 로그인`·`네이버 : 로그인`·`[에러] 에러페이지 - 시스템오류`·`Sign in` 등.
   `쿠팡 로그인 오류 해결법` 처럼 로그인 낱말이 든 **본문 제목**은 벽으로 보지 않는다(제목 낱말 3개 이내일 때만 껍데기).
+- 규칙을 두 폭으로 나눴다 — 주소 교체·폴백 판단에는 넓은 목록(`captcha`·`페이지를 찾을 수 없` 등 포함),
+  제목을 지우는 데는 좁은 목록(`isLoginShellTitle`)만 쓴다. `reCAPTCHA 적용기` 같은 기술 글 제목이 지워지지 않게.
 - `UrlCanonical.isWall` 은 이 규칙에 그대로 위임한다(판정이 두 곳으로 갈라지지 않게).
 
 ### 2) 목적지 URL 복원
@@ -54,8 +56,8 @@
 
 ## 검증
 
-- JVM 하네스 `tests/Harness.kt` — **762개 통과 / 0 실패** (1.8.8 로그인 벽 구간 64개 추가).
-- JUnit `MetadataHeuristicsWallTest` 13개 포함 **27개 통과 / 0 실패**.
+- JVM 하네스 `tests/Harness.kt` — **767개 통과 / 0 실패** (1.8.8 로그인 벽 구간 69개 추가).
+- JUnit `MetadataHeuristicsWallTest` 14개 포함 **28개 통과 / 0 실패**.
 - `apksigner verify` — `Verifies`, 인증서 SHA-256 `b22d42e6…d973`(기존과 같은 릴리스 키).
 - 서버 회선에서는 `m.smartstore.naver.com` 상품 페이지가 429/로그인으로 튕겨 **상품명 수집은 확인하지 못했다**.
   국내 회선 실기기의 WebView 폴백이 상품명을 받는지는 설치 후 확인이 필요하다.
