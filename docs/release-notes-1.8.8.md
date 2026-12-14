@@ -54,7 +54,7 @@
 
 ## 검증
 
-- JVM 하네스 `tests/Harness.kt` — **762개 통과 / 0 실패** (1.8.8 로그인 벽 구간 39개 추가).
+- JVM 하네스 `tests/Harness.kt` — **762개 통과 / 0 실패** (1.8.8 로그인 벽 구간 64개 추가).
 - JUnit `MetadataHeuristicsWallTest` 13개 포함 **27개 통과 / 0 실패**.
 - `apksigner verify` — `Verifies`, 인증서 SHA-256 `b22d42e6…d973`(기존과 같은 릴리스 키).
 - 서버 회선에서는 `m.smartstore.naver.com` 상품 페이지가 429/로그인으로 튕겨 **상품명 수집은 확인하지 못했다**.
